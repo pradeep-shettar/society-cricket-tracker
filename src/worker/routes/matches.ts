@@ -1,9 +1,9 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { istToday, MAX_BULK_SLOTS } from "../../shared/domain";
+import { groundFeeForMatch, istToday, MAX_BULK_SLOTS } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
-import { all, audit, feeInForce, first, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
+import { all, audit, feeInForce, first, getGroundFees, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
 import { badRequest, conflict, notFound } from "../lib/errors";
 import { body, zDate, zId, zOptionalText, zPaise, zReason, zTime, zVersion } from "../lib/validate";
 import {
@@ -78,7 +78,7 @@ export async function listSlots(db: D1Database, limit = 500) {
 
 r.get("/slots", async (c) => {
   requireActive(c);
-  return c.json({ slots: await listSlots(c.env.DB) });
+  return c.json({ slots: await listSlots(c.env.DB), groundFees: await getGroundFees(c.env.DB) });
 });
 
 const slotInput = z.object({
@@ -347,8 +347,27 @@ const matchInput = z.object({
   outsideTeamIds: z.array(zId).max(10),
   guests: z.array(z.object({ playerId: zId, internalTeamId: zId })).max(60),
   notes: zOptionalText(300),
+  /** The slot's ground fee for this match. Left out, it follows Settings: more when an outside team plays. */
+  groundFeePaise: zPaise.optional(),
 });
 type MatchInput = z.infer<typeof matchInput>;
+
+/** The fee to charge for the slot, and a statement to store it if it changed. */
+async function groundFeeUpdate(db: D1Database, slot: SlotRow, input: MatchInput) {
+  const feePaise =
+    input.groundFeePaise ?? groundFeeForMatch(slot.ground_fee_paise, input.outsideTeamIds.length > 0, await getGroundFees(db));
+  const statement =
+    feePaise === slot.ground_fee_paise
+      ? null
+      : stmt(
+          db,
+          "UPDATE slots SET ground_fee_paise = ?, updated_at = ?, version = version + 1 WHERE id = ?",
+          feePaise,
+          nowIso(),
+          slot.id,
+        );
+  return { feePaise, statement, changed: feePaise !== slot.ground_fee_paise };
+}
 
 async function checkComposition(db: D1Database, input: MatchInput) {
   const unique = (xs: string[]) => new Set(xs).size === xs.length;
@@ -526,6 +545,7 @@ r.post("/match-days", async (c) => {
   if (!slot) throw notFound("Slot");
   if (slot.status !== "booked") throw conflict("slot_not_open", "Pick a booked slot that hasn't been played or cancelled.");
   await checkComposition(db, input);
+  const ground = await groundFeeUpdate(db, slot, input);
   const id = newId();
   const now = nowIso();
   await runBatch(db, [
@@ -539,9 +559,15 @@ r.post("/match-days", async (c) => {
       now,
     ),
     ...compositionStatements(db, id, input, null, null),
-    audit(c, { action: "match_day.create", entity: "match_day", entityId: id, after: input }),
+    ...(ground.statement ? [ground.statement] : []),
+    audit(c, {
+      action: "match_day.create",
+      entity: "match_day",
+      entityId: id,
+      after: { ...input, groundFeePaise: ground.feePaise, ...(ground.changed ? { groundFeeWas: slot.ground_fee_paise } : {}) },
+    }),
   ]);
-  return c.json({ id }, 201);
+  return c.json({ id, groundFeePaise: ground.feePaise }, 201);
 });
 
 r.put("/match-days/:id", async (c) => {
@@ -561,8 +587,10 @@ r.put("/match-days/:id", async (c) => {
     slot = other;
   }
 
+  const ground = await groundFeeUpdate(db, slot, input);
   const statements: D1PreparedStatement[] = [
     guardVersion(db, "match_days", id, input.version),
+    ...(ground.statement ? [ground.statement] : []),
     stmt(
       db,
       "UPDATE match_days SET slot_id = ?, notes = ?, updated_at = ?, version = version + 1 WHERE id = ?",
@@ -578,7 +606,7 @@ r.put("/match-days/:id", async (c) => {
     const { statements: sync, sharePaise } = await syncMatchCharges(db, {
       matchDayId: id,
       slotDate: slot.slot_date,
-      groundFeePaise: slot.ground_fee_paise,
+      groundFeePaise: ground.feePaise,
       teamCount,
       outsideTeamIds: input.outsideTeamIds,
       guestPlayerIds: input.guests.map((g) => g.playerId),
@@ -599,12 +627,13 @@ r.put("/match-days/:id", async (c) => {
         teams: full.teams.map((t) => t.internal_team_id ?? t.outside_team_id),
         guests: full.guests.map((g) => ({ playerId: g.player_id, internalTeamId: g.internal_team_id })),
         notes: full.matchDay.notes,
+        groundFeePaise: slot.ground_fee_paise,
       },
-      after: input,
+      after: { ...input, groundFeePaise: ground.feePaise },
     }),
   );
   await runBatch(db, statements);
-  return c.json({ ok: true });
+  return c.json({ ok: true, groundFeePaise: ground.feePaise });
 });
 
 /** Splits the ground fee and raises outside-team and guest charges. */

@@ -1,4 +1,4 @@
-import type { BalanceStatus, PayerType } from "../shared/domain";
+import type { BalanceStatus, GroundFees, PayerType, QuarterFee } from "../shared/domain";
 
 export type Role = "owner" | "admin" | "viewer";
 export type UserStatus = "unlinked" | "pending" | "active" | "rejected" | "inactive";
@@ -87,6 +87,16 @@ export interface Subscriber extends Balance {
   loginPending: boolean;
   loginEmail: string | null;
   isMe: boolean;
+  /** This quarter's subscription: charged? paid? */
+  quarterFee: QuarterFee;
+}
+
+export interface QuarterInfo {
+  quarter: string;
+  label: string;
+  start: string;
+  /** The subscription for this quarter, or null if no quarterly fee is set yet. */
+  feePaise: number | null;
 }
 
 export interface OutsideTeam extends Balance {
@@ -159,6 +169,7 @@ export interface Settings {
   internalTeams: { id: string; name: string }[];
   quarterFeePaise: number | null;
   matchFeePaise: number | null;
+  groundFees: GroundFees;
   upi: { upiId: string; payeeName: string } | null;
   fundOpening: { amountPaise: number; asOfDate: string | null } | null;
   joinCode: string | null;

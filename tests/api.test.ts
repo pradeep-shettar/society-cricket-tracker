@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { istToday, quarterOf } from "../src/shared/domain";
 import { Client, OWNER, setupTestApp, type TestCtx } from "./helpers";
 
 // One club, played through end to end. Tests run in order and share state.
@@ -494,6 +495,121 @@ describe("weekly slot booking", () => {
     const res = await owner.post("/api/slots/bulk", { dates: year, startTime: "14:00", groundFeePaise: 250_000, notes: "Season 2029" });
     expect(res.status).toBe(201);
     expect(res.body.created).toHaveLength(53);
+  });
+});
+
+describe("subscription tracking for this quarter", () => {
+  // The quarter the tests run in; the quarterly fee (₹1,500) has been in force since 2026.
+  const thisQuarter = quarterOf(istToday());
+  const today = istToday();
+  const sub = async (id: string) =>
+    (await owner.get("/api/subscribers")).body.subscribers.find((s: { id: string }) => s.id === id);
+
+  it("says 'no dues yet', not paid, for someone never charged", async () => {
+    const res = await owner.post("/api/subscribers", { name: "Nikhil", joinedOn: today });
+    ids.nikhil = res.body.id;
+    const list = await owner.get("/api/subscribers");
+    expect(list.body.quarter).toMatchObject({ quarter: thisQuarter, feePaise: 150_000 });
+    const nikhil = list.body.subscribers.find((s: { id: string }) => s.id === ids.nikhil);
+    expect(nikhil.balanceStatus).toBe("none");
+    expect(nikhil.quarterFee).toEqual({ status: "not_charged", feePaise: 0, paidPaise: 0 });
+  });
+
+  it("charges this quarter when adding someone who owes it", async () => {
+    const res = await owner.post("/api/subscribers", { name: "Deepa", joinedOn: today, thisQuarter: "owes" });
+    expect(res.status).toBe(201);
+    ids.deepa = res.body.id;
+    const deepa = await sub(ids.deepa);
+    expect(deepa).toMatchObject({ balancePaise: 150_000, balanceStatus: "unpaid" });
+    expect(deepa.quarterFee).toEqual({ status: "unpaid", feePaise: 150_000, paidPaise: 0 });
+  });
+
+  it("records an earlier payment when adding someone who already paid", async () => {
+    const res = await owner.post("/api/subscribers", { name: "Farhan", joinedOn: today, thisQuarter: "paid", paidMode: "upi" });
+    expect(res.status).toBe(201);
+    const farhan = await sub(res.body.id);
+    expect(farhan).toMatchObject({ balancePaise: 0, balanceStatus: "paid" });
+    expect(farhan.quarterFee.status).toBe("paid");
+    const ledger = await owner.get(`/api/ledger/subscriber/${res.body.id}`);
+    expect(ledger.body.payments[0]).toMatchObject({ amountPaise: 150_000, mode: "upi" });
+  });
+
+  it("shows part paid after a partial payment", async () => {
+    await owner.post("/api/payments", { payerType: "subscriber", payerId: ids.deepa, amountPaise: 50_000, paidOn: today, mode: "cash" });
+    const deepa = await sub(ids.deepa);
+    expect(deepa.quarterFee).toEqual({ status: "partial", feePaise: 150_000, paidPaise: 50_000 });
+  });
+
+  it("charges everyone not yet charged, mid-quarter joiners included, but never a waived one", async () => {
+    const waived = (await owner.post("/api/subscribers", { name: "Gopal", joinedOn: today, thisQuarter: "owes" })).body.id;
+    const charge = (await owner.get(`/api/ledger/subscriber/${waived}`)).body.charges[0];
+    expect((await owner.del(`/api/charges/${charge.id}`, { reason: "joined late, waived" })).status).toBe(200);
+
+    const res = await owner.post(`/api/quarters/${thisQuarter}/raise-dues`, { includeJoinedDuringQuarter: true });
+    expect(res.status).toBe(200);
+    expect((await sub(ids.nikhil)).quarterFee.status).toBe("unpaid");
+    expect((await sub(waived)).quarterFee.status).toBe("not_charged");
+    expect((await sub(ids.deepa)).quarterFee.paidPaise).toBe(50_000); // not charged twice
+  });
+
+  it("refuses a subscription for someone who has left", async () => {
+    const res = await owner.post("/api/subscribers", { name: "Left Already", joinedOn: today, status: "left", thisQuarter: "owes" });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("ground fee depends on outside teams", () => {
+  it("lets admins set both ground fees, and only admins", async () => {
+    expect((await owner.put("/api/settings/ground-fees", { ourTeamsPaise: 300_000, withOutsidePaise: 500_000 })).status).toBe(200);
+    expect((await ravi.put("/api/settings/ground-fees", { ourTeamsPaise: 1, withOutsidePaise: 1 })).status).toBe(403);
+    const settings = await owner.get("/api/settings");
+    expect(settings.body.groundFees).toEqual({ ourTeamsPaise: 300_000, withOutsidePaise: 500_000 });
+  });
+
+  const slotFee = async (id: string) =>
+    (await owner.get("/api/slots")).body.slots.find((s: { id: string }) => s.id === id).groundFeePaise;
+
+  it("switches the slot to the outside-team fee and back", async () => {
+    const slot = (await owner.post("/api/slots", { slotDate: "2026-11-29", startTime: "16:00", groundFeePaise: 300_000 })).body.id;
+    ids.feeSlot = slot;
+    const md = await owner.post("/api/match-days", {
+      slotId: slot, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [],
+    });
+    expect(md.status).toBe(201);
+    expect(md.body.groundFeePaise).toBe(500_000);
+    expect(await slotFee(slot)).toBe(500_000);
+    ids.feeMatch = md.body.id;
+
+    const detail = await owner.get(`/api/match-days/${ids.feeMatch}`);
+    const back = await owner.put(`/api/match-days/${ids.feeMatch}`, {
+      slotId: slot, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [], guests: [], version: detail.body.version,
+    });
+    expect(back.status).toBe(200);
+    expect(await slotFee(slot)).toBe(300_000);
+  });
+
+  it("splits the higher fee when the match is played", async () => {
+    let detail = await owner.get(`/api/match-days/${ids.feeMatch}`);
+    await owner.put(`/api/match-days/${ids.feeMatch}`, {
+      slotId: ids.feeSlot, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [], version: detail.body.version,
+    });
+    detail = await owner.get(`/api/match-days/${ids.feeMatch}`);
+    expect((await owner.post(`/api/match-days/${ids.feeMatch}/played`, { version: detail.body.version })).status).toBe(200);
+    const after = await owner.get(`/api/match-days/${ids.feeMatch}`);
+    const share = after.body.charges.find((c: { payerType: string }) => c.payerType === "outside_team");
+    expect(share.amountPaise).toBe(166_700); // ₹5,000 ÷ 3 teams, to the rupee
+  });
+
+  it("keeps a special rate, and an admin's typed fee wins", async () => {
+    const special = (await owner.post("/api/slots", { slotDate: "2027-02-14", startTime: "16:00", groundFeePaise: 350_000 })).body.id;
+    await owner.post("/api/match-days", { slotId: special, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [] });
+    expect(await slotFee(special)).toBe(350_000);
+
+    const typed = (await owner.post("/api/slots", { slotDate: "2027-02-21", startTime: "16:00", groundFeePaise: 300_000 })).body.id;
+    await owner.post("/api/match-days", {
+      slotId: typed, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [], groundFeePaise: 450_000,
+    });
+    expect(await slotFee(typed)).toBe(450_000);
   });
 });
 

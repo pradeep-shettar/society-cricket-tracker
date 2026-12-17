@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
-import { formatDate, formatINR, formatTime, type BalanceStatus } from "../../shared/domain";
+import { formatDate, formatINR, formatTime, type BalanceStatus, type QuarterFeeStatus } from "../../shared/domain";
 
 export function Money({ paise, className = "" }: { paise: number; className?: string }) {
   return <span className={`num font-display text-[19px] font-semibold ${className}`}>{formatINR(paise)}</span>;
 }
 
 const BALANCE_STYLE: Record<BalanceStatus, { label: string; cls: string }> = {
+  none: { label: "No dues yet", cls: "bg-cancelled-bg text-cancelled" },
   paid: { label: "Paid", cls: "bg-paid-bg text-paid" },
   partial: { label: "Part paid", cls: "bg-partial-bg text-partial" },
   unpaid: { label: "Not paid", cls: "bg-unpaid-bg text-unpaid" },
@@ -18,6 +19,25 @@ export function BalanceChip({ status }: { status: BalanceStatus }) {
     <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${s.cls}`}>
       <span aria-hidden className="size-2 rounded-full bg-current" />
       {s.label}
+    </span>
+  );
+}
+
+const QUARTER_STYLE: Record<QuarterFeeStatus, { label: string; cls: string }> = {
+  paid: { label: "paid", cls: "bg-paid-bg text-paid" },
+  partial: { label: "part paid", cls: "bg-partial-bg text-partial" },
+  unpaid: { label: "not paid", cls: "bg-unpaid-bg text-unpaid" },
+  not_charged: { label: "not charged", cls: "bg-cancelled-bg text-cancelled" },
+};
+
+/** "Oct–Dec paid": whether this quarter's subscription is paid, in colour and words. */
+export function QuarterChip({ status, quarterLabel }: { status: QuarterFeeStatus; quarterLabel: string }) {
+  const s = QUARTER_STYLE[status];
+  const months = quarterLabel.split(" ")[0];
+  return (
+    <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${s.cls}`}>
+      <span aria-hidden className="size-2 rounded-full bg-current" />
+      {months} {s.label}
     </span>
   );
 }

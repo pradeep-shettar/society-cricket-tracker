@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { formatDate, formatINR, formatTime, groundShare } from "../../shared/domain";
+import { formatDate, formatINR, formatTime, groundFeeForMatch, groundShare, paiseToInput, parseRupees } from "../../shared/domain";
 import { ApiFailure, errorMessage, get, post, put } from "../api";
 import { Actions, Field, FormError, Loading, Modal } from "../components/ui";
 import type { MatchDayDetail, OutsideTeam, Player, Settings, SlotItem } from "../types";
@@ -35,6 +35,8 @@ export function MatchDayForm({
   const [outside, setOutside] = useState<string[]>([]);
   const [guests, setGuests] = useState<GuestPick[]>([]);
   const [notes, setNotes] = useState("");
+  /** What the admin typed for the ground fee; null follows the Settings rule. */
+  const [feeInput, setFeeInput] = useState<string | null>(null);
   const [newTeam, setNewTeam] = useState("");
   const [guestSearch, setGuestSearch] = useState("");
   const [newPhone, setNewPhone] = useState("");
@@ -63,6 +65,7 @@ export function MatchDayForm({
     setGuestSearch("");
     setNewPhone("");
     setNewTeam("");
+    setFeeInput(null);
     loadLists()
       .then((st) => {
         if (editing) {
@@ -91,7 +94,20 @@ export function MatchDayForm({
   );
   const slot = openSlots.find((s) => s.id === slotId);
   const teamCount = internal.length + outside.length;
-  const share = slot && teamCount > 0 ? groundShare(slot.groundFeePaise, teamCount) : null;
+  const fees = settings?.groundFees ?? { ourTeamsPaise: null, withOutsidePaise: null };
+  const ruleFee = slot ? groundFeeForMatch(slot.groundFeePaise, outside.length > 0, fees) : null;
+  const groundFee = feeInput !== null ? parseRupees(feeInput) : ruleFee;
+  const share = slot && groundFee !== null && teamCount > 0 ? groundShare(groundFee, teamCount) : null;
+  const feeReason =
+    feeInput !== null
+      ? null
+      : ruleFee !== null && slot && ruleFee !== slot.groundFeePaise
+        ? outside.length > 0
+          ? `Ground fee when an outside team plays (Settings). The slot was ${formatINR(slot.groundFeePaise)}.`
+          : `Ground fee for our teams only (Settings). The slot was ${formatINR(slot.groundFeePaise)}.`
+        : outside.length > 0 && fees.withOutsidePaise !== null && ruleFee === fees.withOutsidePaise
+          ? "Ground fee when an outside team plays (Settings)."
+          : null;
   const matchFee = editing?.matchFeePaise ?? settings?.matchFeePaise ?? null;
   const teamName = (id: string) => settings?.internalTeams.find((t) => t.id === id)?.name ?? id;
   const playerLabel = (p: Player) => `${p.name}${p.sharesName && p.phoneLast4 ? ` (…${p.phoneLast4})` : ""}`;
@@ -150,8 +166,16 @@ export function MatchDayForm({
             if (internal.length < 1) return setError("Pick at least one of our teams.");
             if (teamCount < 2) return setError("A match day needs at least two teams.");
             if (guests.some((g) => !internal.includes(g.internalTeamId))) return setError("Each guest must play for one of our teams in this match.");
+            if (groundFee === null) return setError("Enter the ground fee for this slot, e.g. 5000.");
             setBusy(true);
-            const payload = { slotId, internalTeamIds: internal, outsideTeamIds: outside, guests, notes: notes.trim() || null };
+            const payload = {
+              slotId,
+              internalTeamIds: internal,
+              outsideTeamIds: outside,
+              guests,
+              notes: notes.trim() || null,
+              groundFeePaise: groundFee,
+            };
             try {
               if (editing) {
                 await put(`/api/match-days/${editing.id}`, { ...payload, version: editing.version });
@@ -171,7 +195,7 @@ export function MatchDayForm({
           <FormError message={error} />
           <Field label="Slot" hint={openSlots.length === 0 ? "No open slots. Book one on the Slots page first." : undefined}>
             {(id) => (
-              <select id={id} className="input" value={slotId} onChange={(e) => setSlotId(e.target.value)} disabled={editing?.status === "played"}>
+              <select id={id} className="input" value={slotId} onChange={(e) => { setSlotId(e.target.value); setFeeInput(null); }} disabled={editing?.status === "played"}>
                 <option value="">Pick a slot</option>
                 {openSlots.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -298,10 +322,31 @@ export function MatchDayForm({
             {(id) => <input id={id} className="input" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={300} />}
           </Field>
 
-          {slot && share !== null && (
+          {slot && (
+            <Field
+              label="Ground fee for this slot (₹)"
+              hint={
+                feeReason ??
+                (editing?.status === "played" ? "Changing it recalculates what outside teams owe." : "Changes the slot's fee when you save.")
+              }
+            >
+              {(id) => (
+                <input
+                  id={id}
+                  className="input num"
+                  inputMode="decimal"
+                  value={feeInput ?? (ruleFee !== null ? paiseToInput(ruleFee) : "")}
+                  onChange={(e) => setFeeInput(e.target.value)}
+                  required
+                />
+              )}
+            </Field>
+          )}
+
+          {slot && share !== null && groundFee !== null && (
             <div className="mb-4 rounded-md bg-pavilion p-3 text-sm">
               <p>
-                {formatINR(slot.groundFeePaise)} ÷ {teamCount} teams = <strong className="num">{formatINR(share)}</strong> per team.
+                {formatINR(groundFee)} ÷ {teamCount} teams = <strong className="num">{formatINR(share)}</strong> per team.
                 {outside.length > 0 ? ` Each outside team owes ${formatINR(share)}; the fund pays our teams' share.` : " The fund pays it all."}
               </p>
               {guests.length > 0 && (

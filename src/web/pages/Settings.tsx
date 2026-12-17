@@ -120,6 +120,8 @@ export function SettingsPage() {
   const [feeKind, setFeeKind] = useState<"quarter_fee" | "match_fee">("quarter_fee");
   const [feeAmount, setFeeAmount] = useState("");
   const [feeFrom, setFeeFrom] = useState(istToday());
+  const [groundOurs, setGroundOurs] = useState("");
+  const [groundOutside, setGroundOutside] = useState("");
   const [upiId, setUpiId] = useState("");
   const [payeeName, setPayeeName] = useState("");
   const [opening, setOpening] = useState("");
@@ -132,6 +134,8 @@ export function SettingsPage() {
     setTeamNames(Object.fromEntries(data.internalTeams.map((t) => [t.id, t.name])));
     setUpiId(data.upi?.upiId ?? "");
     setPayeeName(data.upi?.payeeName ?? "");
+    setGroundOurs(data.groundFees.ourTeamsPaise !== null ? paiseToInput(data.groundFees.ourTeamsPaise) : "");
+    setGroundOutside(data.groundFees.withOutsidePaise !== null ? paiseToInput(data.groundFees.withOutsidePaise) : "");
     setOpening(data.fundOpening ? paiseToInput(data.fundOpening.amountPaise) : "");
     setOpeningDate(data.fundOpening?.asOfDate ?? istToday());
   }, [data]);
@@ -158,6 +162,47 @@ export function SettingsPage() {
             <p className="font-display text-3xl font-semibold num">{data.matchFeePaise !== null ? formatINR(data.matchFeePaise) : "Not set"}</p>
           </div>
         </div>
+        <div className="panel mb-4 grid grid-cols-2 gap-3 p-4">
+          <div>
+            <p className="text-muted">Ground fee, our teams only</p>
+            <p className="font-display text-3xl font-semibold num">
+              {data.groundFees.ourTeamsPaise !== null ? formatINR(data.groundFees.ourTeamsPaise) : "Not set"}
+            </p>
+          </div>
+          <div>
+            <p className="text-muted">Ground fee with an outside team</p>
+            <p className="font-display text-3xl font-semibold num">
+              {data.groundFees.withOutsidePaise !== null ? formatINR(data.groundFees.withOutsidePaise) : "Not set"}
+            </p>
+          </div>
+        </div>
+        {isAdmin && (
+          <Card
+            title="Ground fees"
+            description="What the ground charges per slot. New slots start at the first amount. When an outside team is added to a match day, the slot's fee switches to the second, and back if they drop out. A slot you gave a special rate keeps it."
+            submitLabel="Save ground fees"
+            onSubmit={async () => {
+              const parse = (v: string) => (v.trim() === "" ? null : parseRupees(v));
+              const ourTeamsPaise = parse(groundOurs);
+              const withOutsidePaise = parse(groundOutside);
+              if ((groundOurs.trim() && ourTeamsPaise === null) || (groundOutside.trim() && withOutsidePaise === null)) {
+                throw new Error("Enter the fees in rupees, e.g. 3000.");
+              }
+              await put("/api/settings/ground-fees", { ourTeamsPaise, withOutsidePaise });
+              await reload();
+              return "Ground fees saved.";
+            }}
+          >
+            <div className="grid gap-x-3 sm:grid-cols-2">
+              <Field label="Our teams only (₹)">
+                {(id) => <input id={id} className="input num" inputMode="decimal" value={groundOurs} onChange={(e) => setGroundOurs(e.target.value)} />}
+              </Field>
+              <Field label="When an outside team plays (₹)">
+                {(id) => <input id={id} className="input num" inputMode="decimal" value={groundOutside} onChange={(e) => setGroundOutside(e.target.value)} />}
+              </Field>
+            </div>
+          </Card>
+        )}
         {isAdmin && (
           <Card
             title="Change a fee"

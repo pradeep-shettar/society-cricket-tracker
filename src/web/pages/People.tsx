@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { formatDate, formatINR, istToday, type PayerType } from "../../shared/domain";
+import { formatDate, formatINR, istToday, quarterEnd, type PayerType } from "../../shared/domain";
 import { ApiFailure, del, errorMessage, post, put, useApi } from "../api";
 import { LedgerDialog, PayDialog, ReasonDialog, RecordPaymentDialog } from "../components/dialogs";
-import { Actions, BalanceChip, Empty, ErrorNote, Field, FormError, Loading, Modal, Money, Section } from "../components/ui";
+import { Actions, BalanceChip, Empty, ErrorNote, Field, FormError, Loading, Modal, Money, QuarterChip, Section } from "../components/ui";
 import { useSession } from "../session";
-import type { Balance, OutsideTeam, Player, Subscriber } from "../types";
+import type { Balance, OutsideTeam, Player, QuarterInfo, Subscriber } from "../types";
 
 type Tab = "subscribers" | "teams" | "players";
 
@@ -127,10 +127,28 @@ function RemoveButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-function SubscriberDialog({ open, onClose, onSaved, editing, onRemove }: { open: boolean; onClose: () => void; onSaved: () => void; editing: Subscriber | null; onRemove: () => void }) {
+type QuarterChoice = "owes" | "paid" | "skip";
+
+function SubscriberDialog({
+  open,
+  onClose,
+  onSaved,
+  editing,
+  onRemove,
+  quarter,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+  editing: Subscriber | null;
+  onRemove: () => void;
+  quarter: QuarterInfo | null;
+}) {
   const [name, setName] = useState("");
   const [joinedOn, setJoinedOn] = useState(istToday());
   const [status, setStatus] = useState<"active" | "left">("active");
+  const [thisQuarter, setThisQuarter] = useState<QuarterChoice>("owes");
+  const [paidMode, setPaidMode] = useState<"cash" | "upi" | "bank">("upi");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -138,8 +156,14 @@ function SubscriberDialog({ open, onClose, onSaved, editing, onRemove }: { open:
     setName(editing?.name ?? "");
     setJoinedOn(editing?.joinedOn ?? istToday());
     setStatus(editing?.status ?? "active");
+    setThisQuarter("owes");
+    setPaidMode("upi");
     setError(null);
   }, [open, editing]);
+  // Subscribed for the whole quarter: the quarter is owed either way, so "don't charge" isn't offered.
+  const wholeQuarter = !!quarter && joinedOn <= quarter.start;
+  const choice: QuarterChoice = wholeQuarter && thisQuarter === "skip" ? "owes" : thisQuarter;
+  const askQuarter = !editing && status === "active" && !!quarter && joinedOn <= quarterEnd(quarter.quarter);
   return (
     <Modal title={editing ? "Edit subscriber" : "Add subscriber"} open={open} onClose={onClose}>
       <FormError message={error} />
@@ -149,7 +173,13 @@ function SubscriberDialog({ open, onClose, onSaved, editing, onRemove }: { open:
           setBusy(true);
           try {
             if (editing) await put(`/api/subscribers/${editing.id}`, { name, joinedOn, status, version: editing.version });
-            else await post("/api/subscribers", { name, joinedOn, status });
+            else
+              await post("/api/subscribers", {
+                name,
+                joinedOn,
+                status,
+                ...(askQuarter && quarter?.feePaise != null && choice !== "skip" ? { thisQuarter: choice, paidMode } : {}),
+              });
             onSaved();
             onClose();
           } catch (err) {
@@ -162,7 +192,7 @@ function SubscriberDialog({ open, onClose, onSaved, editing, onRemove }: { open:
         <Field label="Name" hint="As members know them. Two people with one name? Add an initial.">
           {(id) => <input id={id} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required />}
         </Field>
-        <Field label="Subscribed from" hint="Quarterly dues are raised automatically from the first quarter that starts on or after this date.">
+        <Field label="Subscribed from" hint="From the next quarter on, the subscription is charged automatically on the quarter's first day.">
           {(id) => <input id={id} type="date" className="input" value={joinedOn} onChange={(e) => setJoinedOn(e.target.value)} required />}
         </Field>
         <Field label="Status">
@@ -173,6 +203,51 @@ function SubscriberDialog({ open, onClose, onSaved, editing, onRemove }: { open:
             </select>
           )}
         </Field>
+        {askQuarter && quarter && (
+          <fieldset className="mb-4">
+            <legend className="field-label">
+              {quarter.label} subscription{quarter.feePaise != null ? ` (${formatINR(quarter.feePaise)})` : ""}
+            </legend>
+            {quarter.feePaise == null ? (
+              <p className="text-sm text-muted">Set the quarterly fee in Settings first. Then charge this quarter from the subscriber list.</p>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-2">
+                  {(
+                    [
+                      ["owes", "Owes it"],
+                      ["paid", "Already paid"],
+                      ...(wholeQuarter ? [] : [["skip", "Don't charge this quarter"]]),
+                    ] as [QuarterChoice, string][]
+                  ).map(([value, label]) => (
+                    <label key={value} className="flex items-center gap-2 rounded-md border border-line px-3 py-2 has-checked:border-outfield has-checked:bg-paid-bg">
+                      <input type="radio" name="thisQuarter" className="size-5 accent-outfield" checked={choice === value} onChange={() => setThisQuarter(value)} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+                <p className="mt-2 text-sm text-muted">
+                  {wholeQuarter
+                    ? "Subscribed for the whole quarter, so this quarter is owed."
+                    : "Joined part-way through the quarter, so you decide."}
+                </p>
+                {choice === "paid" && (
+                  <div className="mt-4">
+                    <Field label="Paid by">
+                      {(id) => (
+                        <select id={id} className="input" value={paidMode} onChange={(e) => setPaidMode(e.target.value as typeof paidMode)}>
+                          <option value="upi">UPI</option>
+                          <option value="cash">Cash</option>
+                          <option value="bank">Bank transfer</option>
+                        </select>
+                      )}
+                    </Field>
+                  </div>
+                )}
+              </>
+            )}
+          </fieldset>
+        )}
         <Actions>
           {editing && <RemoveButton onClick={onRemove} />}
           <button type="button" className="btn btn-secondary" onClick={onClose}>
@@ -301,12 +376,15 @@ function PersonRow({
   name,
   sub,
   balance,
+  chip,
   onOpen,
   actions,
 }: {
   name: ReactNode;
   sub?: ReactNode;
   balance: Balance;
+  /** Replaces the overall balance chip (subscribers show this quarter's subscription instead). */
+  chip?: ReactNode;
   onOpen: () => void;
   actions?: ReactNode;
 }) {
@@ -318,10 +396,133 @@ function PersonRow({
           {sub && <p className="truncate text-sm text-muted">{sub}</p>}
         </button>
         <Money paise={Math.max(balance.balancePaise, 0)} className="font-semibold" />
-        <BalanceChip status={balance.balanceStatus} />
+        {chip ?? <BalanceChip status={balance.balanceStatus} />}
         {actions && <div className="flex w-full justify-end gap-1 sm:w-auto">{actions}</div>}
       </div>
     </li>
+  );
+}
+
+/** This quarter at a glance: who has paid the subscription, and what is left to collect. */
+function SubscriptionSummary({
+  quarter,
+  subscribers,
+  isAdmin,
+  onChargeRest,
+}: {
+  quarter: QuarterInfo;
+  subscribers: Subscriber[];
+  isAdmin: boolean;
+  onChargeRest: (rest: Subscriber[]) => void;
+}) {
+  const active = subscribers.filter((s) => s.status === "active");
+  const count = (st: string) => active.filter((s) => s.quarterFee.status === st).length;
+  const toCollect = active.reduce((sum, s) => sum + (s.quarterFee.status === "not_charged" ? 0 : s.quarterFee.feePaise - s.quarterFee.paidPaise), 0);
+  const notCharged = active.filter((s) => s.quarterFee.status === "not_charged");
+  return (
+    <div className="panel mb-4 p-4">
+      <p className="font-display text-2xl font-semibold">
+        {quarter.label} subscription{quarter.feePaise != null ? ` · ${formatINR(quarter.feePaise)} each` : ""}
+      </p>
+      {quarter.feePaise == null ? (
+        <p className="mt-1 text-muted">
+          No quarterly fee yet. {isAdmin ? "Set it in Settings, then charge this quarter here." : "An admin will set it."}
+        </p>
+      ) : (
+        <>
+          <p className="mt-1">
+            <span className="text-paid font-semibold">{count("paid")} paid</span>
+            {" · "}
+            <span className="text-partial font-semibold">{count("partial")} part paid</span>
+            {" · "}
+            <span className="text-unpaid font-semibold">{count("unpaid")} not paid</span>
+            {notCharged.length > 0 && (
+              <>
+                {" · "}
+                <span className="text-muted">{notCharged.length} not charged</span>
+              </>
+            )}
+          </p>
+          <p className="mt-1 text-muted">
+            {toCollect > 0 ? `${formatINR(toCollect)} still to collect for ${quarter.label}.` : `Nothing left to collect for ${quarter.label}.`}
+          </p>
+          {isAdmin && notCharged.length > 0 && (
+            <button className="btn btn-secondary mt-3" onClick={() => onChargeRest(notCharged)}>
+              Charge {quarter.label.split(" ")[0]} to {notCharged.length} not charged
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function ChargeQuarterDialog({
+  quarter,
+  subscribers,
+  single,
+  onClose,
+  onDone,
+}: {
+  quarter: QuarterInfo;
+  subscribers: Subscriber[] | null;
+  /** One person picked from the list: charge them even if a charge was removed before. */
+  single: boolean;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setError(null), [subscribers]);
+  const n = subscribers?.length ?? 0;
+  return (
+    <Modal title={`Charge ${quarter.label}`} open={!!subscribers} onClose={onClose}>
+      <p className="mb-3">
+        Charge the {quarter.label} subscription{quarter.feePaise != null ? ` of ${formatINR(quarter.feePaise)}` : ""} to:
+      </p>
+      <ul className="mb-4 list-disc pl-5">
+        {subscribers?.map((s) => <li key={s.id}>{s.name}</li>)}
+      </ul>
+      <p className="mb-4 text-sm text-muted">
+        {single
+          ? "You can remove the charge later from their statement."
+          : "Anyone whose charge for this quarter was removed before is left out. You can remove a charge later from a statement."}
+      </p>
+      <FormError message={error} />
+      <Actions>
+        <button className="btn btn-secondary" onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          className="btn btn-primary"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              if (single && subscribers?.[0]) {
+                await post("/api/charges", {
+                  payerType: "subscriber",
+                  payerId: subscribers[0].id,
+                  kind: "quarter_fee",
+                  quarter: quarter.quarter,
+                  amountPaise: quarter.feePaise,
+                });
+              } else {
+                await post(`/api/quarters/${quarter.quarter}/raise-dues`, { includeJoinedDuringQuarter: true });
+              }
+              onDone();
+              onClose();
+            } catch (e) {
+              setError(errorMessage(e));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Charge {n} {n === 1 ? "subscriber" : "subscribers"}
+        </button>
+      </Actions>
+    </Modal>
   );
 }
 
@@ -334,7 +535,7 @@ const TAB_LABEL: Record<Tab, string> = {
 export function PeoplePage() {
   const { isAdmin } = useSession();
   const [tab, setTab] = useState<Tab>("subscribers");
-  const subs = useApi<{ subscribers: Subscriber[] }>(tab === "subscribers" ? "/api/subscribers" : null);
+  const subs = useApi<{ subscribers: Subscriber[]; quarter: QuarterInfo }>(tab === "subscribers" ? "/api/subscribers" : null);
   const teams = useApi<{ teams: OutsideTeam[] }>(tab === "teams" ? "/api/outside-teams" : null);
   const players = useApi<{ players: Player[] }>(tab === "players" ? "/api/unsubscribed-players" : null);
 
@@ -345,6 +546,8 @@ export function PeoplePage() {
   const [editSub, setEditSub] = useState<Subscriber | null | undefined>(undefined);
   const [editTeam, setEditTeam] = useState<OutsideTeam | null | undefined>(undefined);
   const [editPlayer, setEditPlayer] = useState<Player | null | undefined>(undefined);
+  const [charging, setCharging] = useState<{ subs: Subscriber[]; single: boolean } | null>(null);
+  const [onlyToCollect, setOnlyToCollect] = useState(false);
 
   const reloadAll = () => {
     void subs.reload();
@@ -399,24 +602,56 @@ export function PeoplePage() {
           title={`${subs.data.subscribers.length} subscribers`}
           action={isAdmin && <button className="btn btn-primary" onClick={() => setEditSub(null)}>Add subscriber</button>}
         >
+          {subs.data.subscribers.length > 0 && (
+            <SubscriptionSummary quarter={subs.data.quarter} subscribers={subs.data.subscribers} isAdmin={isAdmin} onChargeRest={(rest) => setCharging({ subs: rest, single: false })} />
+          )}
+          {subs.data.subscribers.length > 0 && (
+            <label className="mb-3 flex items-center gap-2">
+              <input type="checkbox" className="size-5 accent-outfield" checked={onlyToCollect} onChange={(e) => setOnlyToCollect(e.target.checked)} />
+              Show only who still has to pay
+            </label>
+          )}
           {subs.data.subscribers.length === 0 ? (
             <Empty>No subscribers yet.</Empty>
           ) : (
             <ul className="panel">
-              {subs.data.subscribers.map((s) => {
-                const t: Target = { type: "subscriber", id: s.id, name: s.name, balancePaise: s.balancePaise };
-                const login = s.hasLogin ? (isAdmin ? s.loginEmail : "Signed up") : s.loginPending ? "Waiting for approval" : "No login yet";
-                return (
-                  <PersonRow
-                    key={s.id}
-                    name={`${s.name}${s.status === "left" ? " (left)" : ""}`}
-                    sub={login}
-                    balance={s}
-                    onOpen={() => setLedger(t)}
-                    actions={adminActions(t, () => setEditSub(s))}
-                  />
-                );
-              })}
+              {subs.data.subscribers
+                .filter((s) => !onlyToCollect || s.balancePaise > 0)
+                .map((s) => {
+                  const q = subs.data!.quarter;
+                  const t: Target = { type: "subscriber", id: s.id, name: s.name, balancePaise: s.balancePaise };
+                  const login = s.hasLogin ? (isAdmin ? s.loginEmail : "Signed up") : s.loginPending ? "Waiting for approval" : "No login yet";
+                  const thisQuarterDue = s.quarterFee.status === "not_charged" ? 0 : s.quarterFee.feePaise - s.quarterFee.paidPaise;
+                  const otherDue = s.balancePaise - thisQuarterDue;
+                  const canCharge = isAdmin && s.status === "active" && s.quarterFee.status === "not_charged" && q.feePaise != null;
+                  return (
+                    <PersonRow
+                      key={s.id}
+                      name={`${s.name}${s.status === "left" ? " (left)" : ""}`}
+                      sub={
+                        <>
+                          {login}
+                          {otherDue > 0 && <span className="text-unpaid"> · {formatINR(otherDue)} other dues</span>}
+                        </>
+                      }
+                      balance={s}
+                      chip={s.status === "active" ? <QuarterChip status={s.quarterFee.status} quarterLabel={q.label} /> : undefined}
+                      onOpen={() => setLedger(t)}
+                      actions={
+                        isAdmin && (
+                          <>
+                            {canCharge && (
+                              <button className="btn btn-secondary btn-small" onClick={() => setCharging({ subs: [s], single: true })}>
+                                Charge {q.label.split(" ")[0]}
+                              </button>
+                            )}
+                            {adminActions(t, () => setEditSub(s))}
+                          </>
+                        )
+                      }
+                    />
+                  );
+                })}
             </ul>
           )}
         </Section>
@@ -501,9 +736,13 @@ export function PeoplePage() {
           reloadAll();
         }}
       />
+      {subs.data && (
+        <ChargeQuarterDialog quarter={subs.data.quarter} subscribers={charging?.subs ?? null} single={!!charging?.single} onClose={() => setCharging(null)} onDone={reloadAll} />
+      )}
       <SubscriberDialog
         open={editSub !== undefined}
         editing={editSub ?? null}
+        quarter={subs.data?.quarter ?? null}
         onClose={() => setEditSub(undefined)}
         onSaved={reloadAll}
         onRemove={() => {

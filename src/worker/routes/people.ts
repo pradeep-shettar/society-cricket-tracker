@@ -1,11 +1,12 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { cleanName, nameKey, normalizeIndianPhone, phoneLast4 } from "../../shared/domain";
+import { cleanName, istToday, nameKey, normalizeIndianPhone, phoneLast4, quarterLabel, quarterOf, quarterStart } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
 import { all, audit, first, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
 import { badRequest, conflict, notFound } from "../lib/errors";
 import { body, zDate, zName, zOptionalText, zPayerType, zReason, zVersion } from "../lib/validate";
+import { quarterFeeAmount } from "../services/dues";
 import { balanceOf, balancesFor, payerName } from "../services/ledger";
 
 const r = new Hono<AppEnv>();
@@ -54,9 +55,11 @@ r.get("/subscribers", async (c) => {
             (SELECT COUNT(*) FROM app_users u WHERE u.subscriber_id = s.id AND u.status = 'pending') AS login_pending
        FROM subscribers s WHERE s.voided_at IS NULL ORDER BY s.name`,
   );
-  const balances = await balancesFor(db, "subscriber");
+  const quarter = quarterOf(istToday());
+  const balances = await balancesFor(db, "subscriber", undefined, quarter);
   const admin = isAdmin(user);
   return c.json({
+    quarter: { quarter, label: quarterLabel(quarter), start: quarterStart(quarter), feePaise: await quarterFeeAmount(db, quarter) },
     subscribers: rows.map((s) => ({
       id: s.id,
       name: s.name,
@@ -68,6 +71,7 @@ r.get("/subscribers", async (c) => {
       loginEmail: admin ? s.login_email : null,
       isMe: s.id === user.subscriberId,
       ...balanceOf(balances, s.id),
+      quarterFee: balanceOf(balances, s.id).quarterFee ?? { status: "not_charged", feePaise: 0, paidPaise: 0 },
     })),
   });
 });
@@ -89,15 +93,27 @@ async function assertUniqueSubscriberName(db: D1Database, name: string, exceptId
   }
 }
 
+const newSubscriberInput = subscriberInput.extend({
+  /**
+   * This quarter's subscription, decided while adding them: "owes" charges it
+   * now, "paid" also records that it was already paid. Left out, the usual
+   * rule applies (charged automatically if subscribed by the quarter's start).
+   */
+  thisQuarter: z.enum(["owes", "paid"]).optional(),
+  paidMode: z.enum(["cash", "upi", "bank"]).default("cash"),
+});
+
 r.post("/subscribers", async (c) => {
-  requireAdmin(c);
-  const input = await body(c, subscriberInput);
+  const user = requireAdmin(c);
+  const input = await body(c, newSubscriberInput);
   const db = c.env.DB;
   const name = cleanName(input.name);
   await assertUniqueSubscriberName(db, name);
   const id = newId();
   const now = nowIso();
-  await runBatch(db, [
+  const today = istToday();
+  const quarter = quarterOf(today);
+  const statements = [
     stmt(
       db,
       `INSERT INTO subscribers (id, name, status, joined_on, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -108,8 +124,58 @@ r.post("/subscribers", async (c) => {
       now,
       now,
     ),
-    audit(c, { action: "subscriber.create", entity: "subscriber", entityId: id, after: { ...input, name } }),
-  ]);
+  ];
+  let feePaise: number | null = null;
+  if (input.thisQuarter) {
+    if (input.status !== "active") throw badRequest("thisQuarter: only active subscribers pay a subscription");
+    feePaise = await quarterFeeAmount(db, quarter);
+    if (feePaise === null) throw conflict("no_fee_set", "Set the quarterly fee in Settings first.");
+    statements.push(
+      stmt(
+        db,
+        `INSERT INTO charges (id, payer_type, payer_id, kind, quarter, amount_paise, charge_date, created_at, created_by, updated_at)
+         VALUES (?, 'subscriber', ?, 'quarter_fee', ?, ?, ?, ?, ?, ?)`,
+        newId(),
+        id,
+        quarter,
+        feePaise,
+        quarterStart(quarter),
+        now,
+        user.email,
+        now,
+      ),
+    );
+    if (input.thisQuarter === "paid" && feePaise > 0) {
+      statements.push(
+        stmt(
+          db,
+          `INSERT INTO payments (id, payer_type, payer_id, amount_paise, paid_on, mode, note, status, recorded_by,
+                                 decided_by, decided_at, created_at, updated_at)
+           VALUES (?, 'subscriber', ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?)`,
+          newId(),
+          id,
+          feePaise,
+          today,
+          input.paidMode,
+          `${quarterLabel(quarter)} subscription, paid before being added to the app`,
+          user.email,
+          user.email,
+          now,
+          now,
+          now,
+        ),
+      );
+    }
+  }
+  statements.push(
+    audit(c, {
+      action: "subscriber.create",
+      entity: "subscriber",
+      entityId: id,
+      after: { ...input, name, ...(input.thisQuarter ? { quarter, feePaise } : {}) },
+    }),
+  );
+  await runBatch(db, statements);
   return c.json({ id }, 201);
 });
 

@@ -393,7 +393,11 @@ r.post("/quarters/:quarter/raise-dues", async (c) => {
   const user = requireAdmin(c);
   const quarter = zQuarter.parse(c.req.param("quarter"));
   if (quarter > quarterOf(istToday())) throw badRequest("Dues can't be raised for a future quarter.");
-  const result = await raiseQuarterDues(c.env.DB, quarter, { id: user.id, email: user.email }, c.get("ipHash"));
+  const input = await body(c, z.object({ includeJoinedDuringQuarter: z.boolean().optional() }));
+  const result = await raiseQuarterDues(c.env.DB, quarter, { id: user.id, email: user.email }, c.get("ipHash"), {
+    includeJoinedDuringQuarter: input.includeJoinedDuringQuarter,
+    feeSetDuringQuarter: true,
+  });
   if (result.skippedReason === "no_fee_set") {
     throw conflict("no_fee_set", "Set the quarterly fee in Settings first.");
   }

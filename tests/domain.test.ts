@@ -5,6 +5,7 @@ import {
   endOfNextQuarter,
   formatDate,
   formatINR,
+  groundFeeForMatch,
   MAX_BULK_SLOTS,
   nextWeekday,
   groundShare,
@@ -12,6 +13,8 @@ import {
   nameKey,
   normalizeIndianPhone,
   parseRupees,
+  quarterEnd,
+  quarterFeeStatus,
   quarterLabel,
   quarterOf,
   quarterStart,
@@ -36,8 +39,9 @@ describe("balance colours (oldest charge paid first)", () => {
   const q4 = { amountPaise: 150_000, chargeDate: "2026-10-01" };
   const q1 = { amountPaise: 150_000, chargeDate: "2027-01-01" };
 
-  it("green when nothing is owed", () => {
-    expect(balanceSummary([], 0).balanceStatus).toBe("paid");
+  it("says no dues until something is charged, green once covered", () => {
+    expect(balanceSummary([], 0).balanceStatus).toBe("none");
+    expect(balanceSummary([], 50_000).balanceStatus).toBe("paid");
     expect(balanceSummary([q4], 150_000).balanceStatus).toBe("paid");
   });
   it("green with an advance", () => {
@@ -95,6 +99,38 @@ describe("dates and quarters", () => {
   });
   it("formats dates without time-zone drift", () => {
     expect(formatDate("2026-12-20")).toBe("Sun 20 Dec 2026");
+  });
+});
+
+describe("this quarter's subscription", () => {
+  const opening = { amountPaise: 50_000, chargeDate: "2026-09-30", kind: "opening", quarter: null };
+  const q4 = { amountPaise: 150_000, chargeDate: "2026-10-01", kind: "quarter_fee", quarter: "2026-Q4" };
+  it("is not charged until there is a charge for that quarter", () => {
+    expect(quarterFeeStatus([opening], 0, "2026-Q4").status).toBe("not_charged");
+  });
+  it("pays older dues first, then the quarter", () => {
+    expect(quarterFeeStatus([q4, opening], 50_000, "2026-Q4")).toEqual({ status: "unpaid", feePaise: 150_000, paidPaise: 0 });
+    expect(quarterFeeStatus([q4, opening], 100_000, "2026-Q4")).toEqual({ status: "partial", feePaise: 150_000, paidPaise: 50_000 });
+    expect(quarterFeeStatus([q4, opening], 200_000, "2026-Q4").status).toBe("paid");
+  });
+  it("knows the quarter's last day", () => {
+    expect(quarterEnd("2026-Q4")).toBe("2026-12-31");
+    expect(quarterEnd("2028-Q1")).toBe("2028-03-31");
+  });
+});
+
+describe("ground fee with outside teams", () => {
+  const fees = { ourTeamsPaise: 300_000, withOutsidePaise: 500_000 };
+  it("uses the higher fee when an outside team plays, and back", () => {
+    expect(groundFeeForMatch(300_000, true, fees)).toBe(500_000);
+    expect(groundFeeForMatch(500_000, false, fees)).toBe(300_000);
+  });
+  it("keeps a special rate set for one slot", () => {
+    expect(groundFeeForMatch(350_000, true, fees)).toBe(350_000);
+  });
+  it("leaves the fee alone until the fees are set", () => {
+    expect(groundFeeForMatch(320_000, true, { ourTeamsPaise: null, withOutsidePaise: null })).toBe(320_000);
+    expect(groundFeeForMatch(320_000, true, { ourTeamsPaise: null, withOutsidePaise: 500_000 })).toBe(500_000);
   });
 });
 

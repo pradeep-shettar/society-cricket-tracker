@@ -9,6 +9,7 @@ import {
   MAX_BULK_SLOTS,
   paiseToInput,
   parseRupees,
+  type GroundFees,
   weekdayOf,
   WEEKDAYS,
   weeklyDates,
@@ -19,7 +20,19 @@ import { Actions, Empty, ErrorNote, Field, FormError, Loading, Modal, Section, S
 import { useSession } from "../session";
 import type { SlotItem } from "../types";
 
-function SlotDialog({ open, onClose, onSaved, editing }: { open: boolean; onClose: () => void; onSaved: () => void; editing: SlotItem | null }) {
+function SlotDialog({
+  open,
+  onClose,
+  onSaved,
+  editing,
+  groundFees,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+  editing: SlotItem | null;
+  groundFees: GroundFees | null;
+}) {
   const [slotDate, setSlotDate] = useState("");
   const [startTime, setStartTime] = useState("07:00");
   const [endTime, setEndTime] = useState("");
@@ -33,7 +46,7 @@ function SlotDialog({ open, onClose, onSaved, editing }: { open: boolean; onClos
     setStartTime(editing?.startTime ?? "07:00");
     setEndTime(editing?.endTime ?? "");
     setGround(editing?.ground ?? "");
-    setFee(editing ? paiseToInput(editing.groundFeePaise) : "");
+    setFee(editing ? paiseToInput(editing.groundFeePaise) : groundFees?.ourTeamsPaise != null ? paiseToInput(groundFees.ourTeamsPaise) : "");
     setNotes(editing?.notes ?? "");
     setError(null);
   }, [open, editing]);
@@ -62,7 +75,16 @@ function SlotDialog({ open, onClose, onSaved, editing }: { open: boolean; onClos
           <Field label="Ends (optional)">{(id) => <input id={id} type="time" className="input" value={endTime} onChange={(e) => setEndTime(e.target.value)} />}</Field>
         </div>
         <Field label="Ground (optional)">{(id) => <input id={id} className="input" value={ground} onChange={(e) => setGround(e.target.value)} maxLength={80} />}</Field>
-        <Field label="Ground fee (₹)" hint={editing?.status === "played" ? "Changing it recalculates what outside teams owe." : undefined}>
+        <Field
+          label="Ground fee (₹)"
+          hint={
+            editing?.status === "played"
+              ? "Changing it recalculates what outside teams owe."
+              : groundFees?.withOutsidePaise != null
+                ? `For our teams only. It switches to ${formatINR(groundFees.withOutsidePaise)} if an outside team joins the match day.`
+                : undefined
+          }
+        >
           {(id) => <input id={id} className="input num" inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} required />}
         </Field>
         <Field label="Notes (optional)">{(id) => <input id={id} className="input" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={300} />}</Field>
@@ -105,11 +127,13 @@ function usualSlot(slots: SlotItem[]) {
 function WeeklySlotsDialog({
   open,
   slots,
+  groundFees,
   onClose,
   onSaved,
 }: {
   open: boolean;
   slots: SlotItem[];
+  groundFees: GroundFees | null;
   onClose: () => void;
   onSaved: (message: string) => void;
 }) {
@@ -134,7 +158,7 @@ function WeeklySlotsDialog({
     setStartTime(usual.startTime);
     setEndTime(usual.endTime);
     setGround(usual.ground);
-    setFee(usual.fee);
+    setFee(groundFees?.ourTeamsPaise != null ? paiseToInput(groundFees.ourTeamsPaise) : usual.fee);
     setLeft(new Set());
     setError(null);
     // Defaults are taken once, when the dialog opens, so a reload behind it doesn't wipe what the admin typed.
@@ -208,7 +232,14 @@ function WeeklySlotsDialog({
           <Field label="Ends (optional)">{(id) => <input id={id} type="time" className="input" value={endTime} onChange={(e) => setEndTime(e.target.value)} />}</Field>
         </div>
         <Field label="Ground (optional)">{(id) => <input id={id} className="input" value={ground} onChange={(e) => setGround(e.target.value)} maxLength={80} />}</Field>
-        <Field label="Ground fee for each slot (₹)">
+        <Field
+          label="Ground fee for each slot (₹)"
+          hint={
+            groundFees?.withOutsidePaise != null
+              ? `For our teams only. A slot switches to ${formatINR(groundFees.withOutsidePaise)} if an outside team joins its match day.`
+              : undefined
+          }
+        >
           {(id) => <input id={id} className="input num" inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} required />}
         </Field>
 
@@ -422,7 +453,7 @@ function SlotRow({ s, admin, onEdit, onPay, onCancel, onRemove }: { s: SlotItem;
 
 export function SlotsPage() {
   const { isAdmin } = useSession();
-  const { data, error, loading, reload } = useApi<{ slots: SlotItem[] }>("/api/slots");
+  const { data, error, loading, reload } = useApi<{ slots: SlotItem[]; groundFees: GroundFees }>("/api/slots");
   const [editing, setEditing] = useState<SlotItem | null | undefined>(undefined);
   const [cancelling, setCancelling] = useState<SlotItem | null>(null);
   const [paying, setPaying] = useState<SlotItem | null>(null);
@@ -475,10 +506,11 @@ export function SlotsPage() {
       <Section title="Played and cancelled">
         {past.length === 0 ? <Empty>Nothing yet.</Empty> : <ul className="panel">{past.map(row)}</ul>}
       </Section>
-      <SlotDialog open={editing !== undefined} editing={editing ?? null} onClose={() => setEditing(undefined)} onSaved={reload} />
+      <SlotDialog open={editing !== undefined} editing={editing ?? null} groundFees={data?.groundFees ?? null} onClose={() => setEditing(undefined)} onSaved={reload} />
       <WeeklySlotsDialog
         open={weekly}
         slots={slots}
+        groundFees={data?.groundFees ?? null}
         onClose={() => setWeekly(false)}
         onSaved={(message) => {
           setNotice(message);

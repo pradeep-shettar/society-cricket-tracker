@@ -4,7 +4,8 @@
 export const PAYER_TYPES = ["subscriber", "outside_team", "unsubscribed_player"] as const;
 export type PayerType = (typeof PAYER_TYPES)[number];
 
-export type BalanceStatus = "paid" | "partial" | "unpaid";
+/** "none": nothing has been charged or paid yet, so there is nothing to call paid. */
+export type BalanceStatus = "none" | "paid" | "partial" | "unpaid";
 
 /** Largest single amount accepted anywhere: ₹1,00,000 in paise. */
 export const MAX_AMOUNT_PAISE = 10_000_000;
@@ -53,6 +54,26 @@ export function groundShare(groundFeePaise: number, teamCount: number): number {
   return Math.round(groundFeePaise / teamCount / 100) * 100;
 }
 
+export interface GroundFees {
+  /** What the ground charges when only our own teams play. */
+  ourTeamsPaise: number | null;
+  /** What it charges when at least one outside team plays. */
+  withOutsidePaise: number | null;
+}
+
+/**
+ * The ground fee for a slot, given whether an outside team plays in it.
+ * Once both fees are set, a slot fee matching neither was set by hand for that
+ * slot (a special rate) and is kept as it is.
+ */
+export function groundFeeForMatch(slotFeePaise: number, hasOutsideTeam: boolean, fees: GroundFees): number {
+  const { ourTeamsPaise, withOutsidePaise } = fees;
+  if (ourTeamsPaise !== null && withOutsidePaise !== null && slotFeePaise !== ourTeamsPaise && slotFeePaise !== withOutsidePaise) {
+    return slotFeePaise;
+  }
+  return (hasOutsideTeam ? withOutsidePaise : ourTeamsPaise) ?? slotFeePaise;
+}
+
 export interface ChargeForStatus {
   amountPaise: number;
   chargeDate: string;
@@ -67,6 +88,40 @@ export interface BalanceSummary {
   balanceStatus: BalanceStatus;
 }
 
+function oldestFirst<T extends ChargeForStatus>(charges: T[]): T[] {
+  return [...charges].sort(
+    (a, b) => a.chargeDate.localeCompare(b.chargeDate) || (a.createdAt ?? "").localeCompare(b.createdAt ?? ""),
+  );
+}
+
+export type QuarterFeeStatus = "not_charged" | "paid" | "partial" | "unpaid";
+
+export interface QuarterFee {
+  status: QuarterFeeStatus;
+  /** The subscription charged for the quarter (0 when not charged). */
+  feePaise: number;
+  /** How much of it is paid, using the same oldest-charge-first rule as the balance. */
+  paidPaise: number;
+}
+
+/** Has this subscriber paid a given quarter's subscription? */
+export function quarterFeeStatus(
+  charges: (ChargeForStatus & { kind?: string; quarter?: string | null })[],
+  paidPaise: number,
+  quarter: string,
+): QuarterFee {
+  let remaining = paidPaise;
+  for (const charge of oldestFirst(charges)) {
+    const covered = Math.min(remaining, charge.amountPaise);
+    remaining -= covered;
+    if (charge.kind === "quarter_fee" && charge.quarter === quarter) {
+      const status = covered >= charge.amountPaise ? "paid" : covered > 0 ? "partial" : "unpaid";
+      return { status, feePaise: charge.amountPaise, paidPaise: covered };
+    }
+  }
+  return { status: "not_charged", feePaise: 0, paidPaise: 0 };
+}
+
 /**
  * Balance and colour for one payer. Payments are applied to the oldest charge
  * first, and the colour follows what is outstanding now:
@@ -78,15 +133,11 @@ export interface BalanceSummary {
 export function balanceSummary(charges: ChargeForStatus[], paidPaise: number): BalanceSummary {
   const owedPaise = charges.reduce((sum, c) => sum + c.amountPaise, 0);
   const balancePaise = owedPaise - paidPaise;
+  if (owedPaise === 0 && paidPaise === 0) return { owedPaise, paidPaise, balancePaise, balanceStatus: "none" };
   if (balancePaise <= 0) return { owedPaise, paidPaise, balancePaise, balanceStatus: "paid" };
 
-  const sorted = [...charges].sort(
-    (a, b) =>
-      a.chargeDate.localeCompare(b.chargeDate) ||
-      (a.createdAt ?? "").localeCompare(b.createdAt ?? ""),
-  );
   let remaining = paidPaise;
-  for (const charge of sorted) {
+  for (const charge of oldestFirst(charges)) {
     if (remaining >= charge.amountPaise) {
       remaining -= charge.amountPaise;
       continue;
@@ -217,6 +268,10 @@ export function quarterLabel(quarter: string): string {
   const first = MONTHS[(q - 1) * 3];
   const last = MONTHS[(q - 1) * 3 + 2];
   return `${first}–${last} ${quarter.slice(0, 4)}`;
+}
+
+export function quarterEnd(quarter: string): string {
+  return addDays(quarterStart(nextQuarter(quarter)), -1);
 }
 
 export function nextQuarter(quarter: string): string {

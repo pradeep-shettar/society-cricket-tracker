@@ -1,19 +1,32 @@
-import { balanceSummary, type BalanceSummary, type PayerType } from "../../shared/domain";
+import { balanceSummary, quarterFeeStatus, type BalanceSummary, type PayerType, type QuarterFee } from "../../shared/domain";
 import { all, first, getSetting } from "../lib/db";
 
-const ZERO: BalanceSummary = { owedPaise: 0, paidPaise: 0, balancePaise: 0, balanceStatus: "paid" };
+const ZERO: PayerBalance = { owedPaise: 0, paidPaise: 0, balancePaise: 0, balanceStatus: "none" };
 
-/** Balance and colour for every payer of one type (or one payer). */
+export type PayerBalance = BalanceSummary & { quarterFee?: QuarterFee };
+
+/**
+ * Balance and colour for every payer of one type (or one payer). Pass a
+ * quarter to also learn whether each payer has paid that quarter's subscription.
+ */
 export async function balancesFor(
   db: D1Database,
   payerType: PayerType,
   payerId?: string,
-): Promise<Map<string, BalanceSummary>> {
+  quarter?: string,
+): Promise<Map<string, PayerBalance>> {
   const filter = payerId ? "AND payer_id = ?" : "";
   const params = payerId ? [payerType, payerId] : [payerType];
-  const charges = await all<{ payer_id: string; amount_paise: number; charge_date: string; created_at: string }>(
+  const charges = await all<{
+    payer_id: string;
+    amount_paise: number;
+    charge_date: string;
+    created_at: string;
+    kind: string;
+    quarter: string | null;
+  }>(
     db,
-    `SELECT payer_id, amount_paise, charge_date, created_at FROM charges
+    `SELECT payer_id, amount_paise, charge_date, created_at, kind, quarter FROM charges
       WHERE payer_type = ? AND voided_at IS NULL ${filter}`,
     ...params,
   );
@@ -25,20 +38,28 @@ export async function balancesFor(
     ...params,
   );
 
-  const chargesBy = new Map<string, { amountPaise: number; chargeDate: string; createdAt: string }[]>();
+  type Charge = { amountPaise: number; chargeDate: string; createdAt: string; kind: string; quarter: string | null };
+  const chargesBy = new Map<string, Charge[]>();
   for (const c of charges) {
     const list = chargesBy.get(c.payer_id) ?? [];
-    list.push({ amountPaise: c.amount_paise, chargeDate: c.charge_date, createdAt: c.created_at });
+    list.push({ amountPaise: c.amount_paise, chargeDate: c.charge_date, createdAt: c.created_at, kind: c.kind, quarter: c.quarter });
     chargesBy.set(c.payer_id, list);
   }
   const paidBy = new Map(payments.map((p) => [p.payer_id, p.paid]));
   const ids = new Set([...chargesBy.keys(), ...paidBy.keys()]);
-  const result = new Map<string, BalanceSummary>();
-  for (const id of ids) result.set(id, balanceSummary(chargesBy.get(id) ?? [], paidBy.get(id) ?? 0));
+  const result = new Map<string, PayerBalance>();
+  for (const id of ids) {
+    const list = chargesBy.get(id) ?? [];
+    const paid = paidBy.get(id) ?? 0;
+    result.set(id, {
+      ...balanceSummary(list, paid),
+      ...(quarter ? { quarterFee: quarterFeeStatus(list, paid, quarter) } : {}),
+    });
+  }
   return result;
 }
 
-export const balanceOf = (map: Map<string, BalanceSummary>, id: string) => map.get(id) ?? ZERO;
+export const balanceOf = (map: Map<string, PayerBalance>, id: string): PayerBalance => map.get(id) ?? ZERO;
 
 export async function payerName(db: D1Database, payerType: PayerType, payerId: string): Promise<string | null> {
   const table =

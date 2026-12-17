@@ -3,7 +3,7 @@ import { z } from "zod";
 import { cleanName, istToday } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin, requireOwner } from "../lib/auth";
-import { all, audit, feeInForce, first, getSetting, newId, nowIso, runBatch, setSettingStatement, stmt } from "../lib/db";
+import { all, audit, feeInForce, first, getGroundFees, getSetting, newId, nowIso, runBatch, setSettingStatement, stmt } from "../lib/db";
 import { notFound } from "../lib/errors";
 import { randomJoinCode } from "../lib/security";
 import { body, query, zDate, zName, zPaise, zUpiId } from "../lib/validate";
@@ -104,6 +104,7 @@ r.get("/settings", async (c) => {
     internalTeams: await all(db, "SELECT id, name FROM internal_teams ORDER BY sort_order"),
     quarterFeePaise: await feeInForce(db, "quarter_fee", today),
     matchFeePaise: await feeInForce(db, "match_fee", today),
+    groundFees: await getGroundFees(db),
     upi: upiId && payeeName ? { upiId, payeeName } : null,
     fundOpening:
       openingPaise !== null
@@ -142,6 +143,20 @@ r.put("/settings/fees", async (c) => {
       user.email,
     ),
     audit(c, { action: "settings.fee", entity: "fee_setting", entityId: id, after: input }),
+  ]);
+  return c.json({ ok: true });
+});
+
+/** What the ground charges per slot: with only our teams, and when an outside team plays. */
+r.put("/settings/ground-fees", async (c) => {
+  const user = requireAdmin(c);
+  const input = await body(c, z.object({ ourTeamsPaise: zPaise.nullable(), withOutsidePaise: zPaise.nullable() }));
+  const db = c.env.DB;
+  const before = await getGroundFees(db);
+  await runBatch(db, [
+    setSettingStatement(db, "ground_fee_our_teams_paise", input.ourTeamsPaise === null ? "" : String(input.ourTeamsPaise), user.email),
+    setSettingStatement(db, "ground_fee_with_outside_paise", input.withOutsidePaise === null ? "" : String(input.withOutsidePaise), user.email),
+    audit(c, { action: "settings.ground_fees", entity: "settings", entityId: "ground_fees", before, after: input }),
   ]);
   return c.json({ ok: true });
 });

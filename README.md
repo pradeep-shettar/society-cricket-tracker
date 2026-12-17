@@ -12,10 +12,10 @@ It runs entirely on free tiers (Cloudflare Workers + D1, Google sign-in, GitHub 
 
 ## What it does
 
-- **Subscribed players** pay a fixed fee every quarter (Jan–Mar, Apr–Jun, Jul–Sep, Oct–Dec). Dues are raised automatically just after midnight IST on the first day of each quarter. Someone joining mid-quarter gets an amount an admin sets.
-- **Match days** link a booked ground slot to the teams playing (Brigadiers, Mavericks and any outside teams) and the unsubscribed guests who played for our teams. Marking a match played splits the ground fee equally across all teams in the slot. Outside teams owe their share, the fund pays ours, and each guest owes the match fee.
+- **Subscribed players** pay a fixed fee every quarter (Jan–Mar, Apr–Jun, Jul–Sep, Oct–Dec). Dues are raised automatically just after midnight IST on the first day of each quarter. When adding someone, the admin says whether they owe this quarter, have already paid it, or (if they joined part-way through) skip it. The Subscribers list shows who has paid this quarter, who has part paid, who hasn't, and how much is left to collect.
+- **Match days** link a booked ground slot to the teams playing (Brigadiers, Mavericks and any outside teams) and the unsubscribed guests who played for our teams. The ground fee can differ when an outside team plays (for example ₹3,000 for our two teams, ₹5,000 with an outside team): set both in Settings and the slot's fee follows who is playing. Marking a match played splits the ground fee equally across all teams in the slot. Outside teams owe their share, the fund pays ours, and each guest owes the match fee.
 - **Slots** are booked separately, one at a time or weekly (for example every Sunday at 2 PM until the end of next quarter, unticking any dates the ground isn't available). If the ground cancels one, you record the replacement slot; the fee and its payment carry over.
-- **Balances** are shown green (paid), orange (part paid) or red (not paid), judged on what is outstanding now with the oldest charge paid first.
+- **Balances** are shown green (paid), orange (part paid) or red (not paid), judged on what is outstanding now with the oldest charge paid first. Someone who has never been charged shows "No dues yet", not paid.
 - **Fund**: opening balance + money from subscribers, outside teams and guests − ground fees − balls.
 - **UPI QR payments**: every amount due gets a QR for the club's UPI ID with the amount filled in. Members tap "I've paid" with the 12-digit UPI reference; it counts once an admin confirms it.
 - **Joining**: post one join link in the WhatsApp group. Members sign in with Google, tap their own name, and an admin approves them. Nobody types email addresses.

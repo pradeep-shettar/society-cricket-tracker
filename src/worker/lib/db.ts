@@ -1,4 +1,5 @@
 import type { Context } from "hono";
+import type { GroundFees } from "../../shared/domain";
 import type { AppEnv } from "../env";
 
 export const nowIso = () => new Date().toISOString();
@@ -98,6 +99,19 @@ export function audit(c: Context<AppEnv>, entry: AuditEntry) {
 }
 
 export const SYSTEM_ACTOR: Actor = { id: null, email: "system" };
+
+/** The two ground fees from Settings (either may be unset). */
+export async function getGroundFees(db: D1Database): Promise<GroundFees> {
+  const rows = await all<{ key: string; value: string }>(
+    db,
+    "SELECT key, value FROM app_settings WHERE key IN ('ground_fee_our_teams_paise', 'ground_fee_with_outside_paise')",
+  );
+  const get = (key: string) => {
+    const v = rows.find((r) => r.key === key)?.value;
+    return v === undefined || v === "" ? null : Number(v);
+  };
+  return { ourTeamsPaise: get("ground_fee_our_teams_paise"), withOutsidePaise: get("ground_fee_with_outside_paise") };
+}
 
 /** Read a key from app_settings. */
 export async function getSetting(db: D1Database, key: string): Promise<string | null> {
