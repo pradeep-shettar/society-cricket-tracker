@@ -156,6 +156,11 @@ export interface QuarterSubscription {
   slotCount: number;
   totalPaise: number;
   subscriberCount: number;
+  /**
+   * Shared mode: shares are rounded up to whole rupees, so together they come
+   * to a little more than the ground cost. The extra goes into the club fund.
+   */
+  roundingExtraPaise: number;
 }
 
 /** How this quarter's subscription is worked out, for showing on screen. */
@@ -170,16 +175,18 @@ export async function quarterSubscription(db: D1Database, quarter: string): Prom
     end: quarterEnd(quarter, shift),
   };
   if (mode === "fixed") {
-    return { ...dates, mode, feePaise: await fixedQuarterFee(db, quarter), slotCount: 0, totalPaise: 0, subscriberCount: 0 };
+    return { ...dates, mode, feePaise: await fixedQuarterFee(db, quarter), slotCount: 0, totalPaise: 0, subscriberCount: 0, roundingExtraPaise: 0 };
   }
   const [cost, people] = await Promise.all([quarterGroundCost(db, quarter, shift), quarterParticipants(db, quarter, shift)]);
+  const feePaise = subscriptionShare(cost.totalPaise, people.length);
   return {
     ...dates,
     mode,
-    feePaise: subscriptionShare(cost.totalPaise, people.length),
+    feePaise,
     slotCount: cost.slotCount,
     totalPaise: cost.totalPaise,
     subscriberCount: people.length,
+    roundingExtraPaise: Math.max(feePaise * people.length - cost.totalPaise, 0),
   };
 }
 

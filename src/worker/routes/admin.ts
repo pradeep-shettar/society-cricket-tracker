@@ -34,7 +34,7 @@ r.get("/dashboard", async (c) => {
   // Everything on the home page is independent: one batch of plain reads, run
   // side by side with balances, the fund and the slots, so the page waits
   // for the database about once rather than a dozen times.
-  const [[subscribers, expenses, pendingRows], balances, fund, slots] = await Promise.all([
+  const [[subscribers, expenses, pendingRows], balances, fund, slots, subscription] = await Promise.all([
     readMany(db, [
       stmt(db, "SELECT id, name, status FROM subscribers WHERE voided_at IS NULL ORDER BY name"),
       stmt(
@@ -61,6 +61,7 @@ r.get("/dashboard", async (c) => {
     balancesFor(db, "subscriber"),
     fundSummary(db),
     listSlots(db, 60),
+    currentQuarter(db).then((quarter) => quarterSubscription(db, quarter)),
   ]);
   const rows = subscribers
     .map((s) => ({ id: s.id, name: s.name, status: s.status, isMe: s.id === user.subscriberId, ...balanceOf(balances, s.id) }))
@@ -80,6 +81,7 @@ r.get("/dashboard", async (c) => {
     slots,
     upiConfigured: !!(await getSetting(db, "upi_id")),
     pending: pending ? { joinRequests: pending.joins, paymentClaims: pending.claims } : null,
+    subscription,
   });
 });
 

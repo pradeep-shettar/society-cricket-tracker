@@ -625,6 +625,15 @@ describe("subscriptions share the quarter's ground cost", () => {
     for (const s of sharing) expect(s.quarterFee.feePaise).toBe(quarter.feePaise);
   });
 
+  it("rounds shares up to whole rupees and shows the extra going to the fund", async () => {
+    const { quarter } = await quarterInfo();
+    expect(quarter.roundingExtraPaise).toBe(quarter.feePaise * quarter.subscriberCount - quarter.totalPaise);
+    expect(quarter.roundingExtraPaise).toBeGreaterThanOrEqual(0);
+    expect(quarter.roundingExtraPaise).toBeLessThan(100 * quarter.subscriberCount);
+    const home = (await owner.get("/api/dashboard")).body;
+    expect(home.subscription.roundingExtraPaise).toBe(quarter.roundingExtraPaise);
+  });
+
   it("re-splits when a subscriber joins, and when they're removed again", async () => {
     const before = (await quarterInfo()).quarter;
     const hari = (await owner.post("/api/subscribers", { name: "Hari", joinedOn: today })).body.id;

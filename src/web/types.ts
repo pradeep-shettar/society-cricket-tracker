@@ -62,6 +62,8 @@ export interface Dashboard {
   slots: SlotItem[];
   upiConfigured: boolean;
   pending: { joinRequests: number; paymentClaims: number } | null;
+  /** This quarter's subscription, for the note on rounding under the fund. */
+  subscription: QuarterSubscription;
 }
 
 export interface ExpenseItem {
@@ -106,6 +108,8 @@ export interface QuarterSubscription {
   slotCount: number;
   totalPaise: number;
   subscriberCount: number;
+  /** Shared mode: what rounding shares up to whole rupees adds; it goes into the club fund. */
+  roundingExtraPaise: number;
 }
 
 export type QuarterInfo = QuarterSubscription;

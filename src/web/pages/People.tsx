@@ -464,6 +464,9 @@ function SubscriptionSummary({
           {quarter.slotCount === 0
             ? "No slots booked this quarter yet, so nothing to share."
             : `${quarter.slotCount} slot${quarter.slotCount === 1 ? "" : "s"} booked, ${formatINR(quarter.totalPaise)} in ground fees, split equally between ${quarter.subscriberCount} subscriber${quarter.subscriberCount === 1 ? "" : "s"}.`}
+          {quarter.slotCount > 0 &&
+            quarter.roundingExtraPaise > 0 &&
+            ` Each share is rounded up to whole rupees, which brings in ${formatINR(quarter.roundingExtraPaise)} extra for the club fund.`}
         </p>
       )}
       {quarter.feePaise == null ? (

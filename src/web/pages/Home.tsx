@@ -20,7 +20,7 @@ function Plate({ label, paise, negative = false }: { label: string; paise: numbe
 }
 
 /** The club fund, laid out like a manual scoreboard. */
-function Scoreboard({ fund }: { fund: Dashboard["fund"] }) {
+function Scoreboard({ fund, subscription }: { fund: Dashboard["fund"]; subscription: Dashboard["subscription"] }) {
   return (
     <div className="rounded-xl bg-board p-4 text-white shadow-[inset_0_0_0_6px_#27493a]">
       <div className="flex flex-wrap items-end justify-between gap-2">
@@ -45,6 +45,13 @@ function Scoreboard({ fund }: { fund: Dashboard["fund"] }) {
       {fund.toCollectPaise > 0 && (
         <p className="mt-3 text-white/80">
           Still to collect: <strong className="num">{formatINR(fund.toCollectPaise)}</strong>
+        </p>
+      )}
+      {subscription.mode === "ground_share" && subscription.roundingExtraPaise > 0 && subscription.feePaise !== null && (
+        <p className="mt-1 text-sm text-white/70">
+          {subscription.shortLabel} shares are rounded up to {formatINR(subscription.feePaise)}, so they bring in{" "}
+          <span className="num">{formatINR(subscription.roundingExtraPaise)}</span> more than the{" "}
+          <span className="num">{formatINR(subscription.totalPaise)}</span> ground cost. The extra goes into the club fund.
         </p>
       )}
     </div>
@@ -133,7 +140,7 @@ export function HomePage() {
       </Section>
 
       <Section title="Fund" id="fund">
-        <Scoreboard fund={data.fund} />
+        <Scoreboard fund={data.fund} subscription={data.subscription} />
       </Section>
 
       <Section title="Reserved slots" id="slots" action={<Link to="/slots" className="font-semibold text-outfield underline">All slots</Link>}>

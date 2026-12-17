@@ -228,7 +228,7 @@ export function SettingsPage() {
               <legend className="sr-only">Subscription</legend>
               {(
                 [
-                  ["ground_share", "Share the quarter's ground cost", "Every slot booked in the quarter, at its ground fee, split equally among subscribers. Recalculated whenever a slot or subscriber is added or removed."],
+                  ["ground_share", "Share the quarter's ground cost", "Every slot booked in the quarter, at its ground fee, split equally among subscribers and rounded up to whole rupees (the few rupees extra go into the club fund). Recalculated whenever a slot or subscriber is added or removed."],
                   ["fixed", "A fixed fee per quarter", "Everyone pays the same set amount each quarter, whatever the bookings."],
                 ] as [SubscriptionMode, string, string][]
               ).map(([value, label, hint]) => (

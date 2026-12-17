@@ -151,6 +151,7 @@ describe("shared ground cost", () => {
   it("splits the quarter's slots equally, rounded up to the rupee", () => {
     expect(subscriptionShare(3_600_000, 12)).toBe(300_000); // 12 Sundays × ₹3,000 ÷ 12
     expect(subscriptionShare(3_600_000, 7)).toBe(514_300); // ₹5,142.86 → ₹5,143
+    expect(subscriptionShare(3_900_000, 23)).toBe(169_600); // 13 Sundays ÷ 23: ₹1,695.65 → ₹1,696, ₹8 extra in all
   });
   it("is zero with no slots or nobody to share", () => {
     expect(subscriptionShare(0, 5)).toBe(0);
