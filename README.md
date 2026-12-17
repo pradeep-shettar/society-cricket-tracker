@@ -19,7 +19,7 @@ It runs entirely on free tiers (Cloudflare Workers + D1, Google sign-in, GitHub 
 - **Balances** are shown green (paid), orange (part paid) or red (not paid), judged on what is outstanding now with the oldest charge paid first. Someone who has never been charged shows "No dues yet", not paid.
 - **Fund**: opening balance + money from subscribers, outside teams and guests − ground fees − balls.
 - **UPI QR payments**: every amount due gets a QR for the club's UPI ID with the amount filled in. Members tap "I've paid" with the 12-digit UPI reference; it counts once an admin confirms it.
-- **Joining**: post one join link in the WhatsApp group. Members sign in with Google, tap their own name, and an admin approves them. Nobody types email addresses.
+- **Joining**: post one join link in the WhatsApp group. Members sign in with Google, tap their own name, and an admin approves them. Nobody types email addresses. Admins and the owner who also play choose their own name on Home (and can undo a wrong pick in More), so Home shows their dues too.
 - **Roles**: the owner (one Gmail address, set as a secret) can make other members admins and take it away. Admins edit; everyone else reads.
 - **Audit log**: every change records who, when, and the before and after values. Database triggers block edits and deletes on it.
 

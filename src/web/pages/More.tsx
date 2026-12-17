@@ -1,4 +1,5 @@
 import { Link } from "react-router";
+import { MyNameLink } from "../components/MyName";
 import { useSession } from "../session";
 
 export function MorePage() {
@@ -24,6 +25,7 @@ export function MorePage() {
       </ul>
       <div className="mt-8 panel px-4 py-4">
         <p className="text-muted">Signed in as {user?.email}</p>
+        <MyNameLink />
         <button className="btn btn-secondary mt-3" onClick={() => void signOut()}>
           Sign out
         </button>

@@ -20,6 +20,28 @@ r.get("/join/names", async (c) => {
   return c.json({ names });
 });
 
+/**
+ * An admin or the owner un-links their own login from a name, e.g. after
+ * picking the wrong one. Other members ask an admin, since an admin approved theirs.
+ */
+r.delete("/join", async (c) => {
+  const user = currentUser(c);
+  if (user.status !== "active" || user.role === "viewer") {
+    throw new ApiError(403, "forbidden", "Ask an admin to change which name is yours.");
+  }
+  if (!user.subscriberId) return c.json({ ok: true });
+  await runBatch(c.env.DB, [
+    stmt(
+      c.env.DB,
+      "UPDATE app_users SET subscriber_id = NULL, updated_at = ?, version = version + 1 WHERE id = ?",
+      nowIso(),
+      user.id,
+    ),
+    audit(c, { action: "user.unlink_self", entity: "app_user", entityId: user.id, before: { subscriberId: user.subscriberId } }),
+  ]);
+  return c.json({ ok: true });
+});
+
 /** "This is me": a new login claims a subscriber name and waits for approval. */
 r.post("/join", async (c) => {
   const user = currentUser(c);

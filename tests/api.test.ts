@@ -153,6 +153,19 @@ describe("members join with one link", () => {
     const res = await ravi.post("/api/subscribers", { name: "Hacker", joinedOn: "2026-01-01" });
     expect(res.status).toBe(403);
   });
+
+  it("lets the owner say which subscriber they are, and undo a wrong pick", async () => {
+    expect((await owner.post("/api/join", { subscriberId: ids.asha })).body.status).toBe("active");
+    expect((await owner.get("/api/me")).body.user.subscriberName).toBe("Asha Rao");
+    const home = await owner.get("/api/dashboard");
+    expect(home.body.subscribers.find((s: { isMe: boolean }) => s.isMe)?.name).toBe("Asha Rao");
+    expect((await owner.get("/api/join/names")).body.names.map((n: { id: string }) => n.id)).not.toContain(ids.asha);
+
+    expect((await owner.del("/api/join")).status).toBe(200);
+    expect((await owner.get("/api/me")).body.user.subscriberId).toBeNull();
+    // A member's link was approved by an admin, so only an admin changes it.
+    expect((await ravi.del("/api/join")).status).toBe(403);
+  });
 });
 
 describe("quarterly dues", () => {

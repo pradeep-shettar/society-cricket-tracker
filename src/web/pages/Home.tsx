@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { formatDate, formatINR, formatTime } from "../../shared/domain";
 import { useApi } from "../api";
 import { LedgerDialog, PayDialog } from "../components/dialogs";
+import { PickMyName } from "../components/MyName";
 import { BalanceChip, Empty, ErrorNote, Loading, Money, Section, SlotChip, SlotWhen } from "../components/ui";
 import { useSession } from "../session";
 import type { Dashboard } from "../types";
@@ -59,7 +60,7 @@ function Scoreboard({ fund, subscription }: { fund: Dashboard["fund"]; subscript
 }
 
 export function HomePage() {
-  const { isAdmin } = useSession();
+  const { isAdmin, user } = useSession();
   const { data, error, loading, reload } = useApi<Dashboard>("/api/dashboard");
   const [ledgerFor, setLedgerFor] = useState<string | null>(null);
   const [payOpen, setPayOpen] = useState(false);
@@ -86,6 +87,8 @@ export function HomePage() {
             .join(" and ")}
         </Link>
       )}
+
+      {isAdmin && !user?.subscriberId && <PickMyName onLinked={reload} />}
 
       {me && (
         <div className="panel mb-6 flex flex-wrap items-center justify-between gap-3 p-4">
