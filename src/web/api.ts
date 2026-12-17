@@ -11,6 +11,23 @@ export class ApiFailure extends Error {
   }
 }
 
+// On a patchy connection a request can stall and never answer. Reads give up
+// after a while and try once more (a fresh attempt usually gets through);
+// writes are never repeated automatically, so a change can't be applied twice.
+const READ_TIMEOUT_MS = 8_000;
+const READ_RETRY_TIMEOUT_MS = 15_000;
+const WRITE_TIMEOUT_MS = 30_000;
+
+async function fetchWithin(path: string, init: RequestInit, ms: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(path, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Same-origin JSON request. The session cookie travels automatically. */
 export async function api<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
   const init: RequestInit = { method, credentials: "same-origin", headers: {} };
@@ -20,9 +37,23 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   }
   let res: Response;
   try {
-    res = await fetch(path, init);
+    if (method === "GET") {
+      try {
+        res = await fetchWithin(path, init, READ_TIMEOUT_MS);
+      } catch {
+        res = await fetchWithin(path, init, READ_RETRY_TIMEOUT_MS);
+      }
+    } else {
+      res = await fetchWithin(path, init, WRITE_TIMEOUT_MS);
+    }
   } catch {
-    throw new ApiFailure(0, "offline", "Couldn't reach the server. Check your connection and try again.");
+    throw new ApiFailure(
+      0,
+      "offline",
+      method === "GET"
+        ? "Couldn't reach the server. Check your connection and try again."
+        : "No answer from the server. Check your connection, then check whether the change was saved before trying again.",
+    );
   } finally {
     // Any write (or sign-in/out) may change what every page shows, so forget
     // what we've seen and let pages fetch afresh.
