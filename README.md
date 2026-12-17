@@ -67,8 +67,8 @@ Push this repository to your GitHub account (public or private).
 ### 3. Google sign-in
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create a project.
-2. **APIs & Services → OAuth consent screen**: choose *External*, fill in the app name and support email, keep only the default `openid`, `email` and `profile` scopes, and publish the app.
-3. **Credentials → Create credentials → OAuth client ID → Web application**. Under *Authorized JavaScript origins* add `https://cricket.<your-subdomain>.workers.dev` (and `http://localhost:8787` and `http://localhost:5173` if you will develop locally). No redirect URI is needed.
+2. **Google Auth Platform → Get started**: fill in the app name and support email, choose *External*, and keep only the default `openid`, `email` and `profile` scopes. Then on **Branding** set *Application home page* to `https://cricket.<your-subdomain>.workers.dev` and *Application privacy policy link* to `https://cricket.<your-subdomain>.workers.dev/privacy` (the app ships this page; edit `public/privacy.html` if your club needs different wording). Google won't let you publish without both. Finally, **Audience → Publish app**.
+3. **Clients → Create client → Web application**. Under *Authorized JavaScript origins* add `https://cricket.<your-subdomain>.workers.dev` (and `http://localhost:8787` and `http://localhost:5173` if you will develop locally). No redirect URI is needed.
 4. Copy the **Client ID**. It is public by design.
 
 ### 4. Tell GitHub, then deploy

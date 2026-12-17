@@ -28,6 +28,11 @@ export function MorePage() {
           Sign out
         </button>
       </div>
+      <p className="mt-6">
+        <a href="/privacy" className="text-muted underline">
+          Privacy policy
+        </a>
+      </p>
     </div>
   );
 }

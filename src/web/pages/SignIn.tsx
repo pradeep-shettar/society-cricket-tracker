@@ -25,7 +25,7 @@ export function SignInPage() {
 
   useEffect(() => {
     if (!config?.googleClientId || config.googleClientId.startsWith("REPLACE_")) {
-      setError("Sign-in isn't set up yet: the Google client ID is missing from wrangler.jsonc.");
+      setError("Sign-in isn't set up yet: the GOOGLE_CLIENT_ID setting is missing.");
       return;
     }
     const onCredential = async (response: GoogleCredentialResponse) => {
@@ -66,6 +66,10 @@ export function SignInPage() {
         <p className="mt-3 text-lg text-white/80">
           Dues, match days and the club fund, in one place for every member.
         </p>
+        <p className="mt-3 text-white/70">
+          See who has paid the quarterly subscription, what outside teams and guest players owe after each match, what
+          was spent on the ground and balls, and pay the club by UPI.
+        </p>
         {joinCode && (
           <p className="mt-6 rounded-md bg-white/10 px-4 py-3">
             You opened the club's join link. Sign in with Google, then pick your name.
@@ -80,6 +84,11 @@ export function SignInPage() {
         )}
         <p className="mt-10 text-sm text-white/60">
           New member? Ask an admin for the join link posted in the WhatsApp group.
+        </p>
+        <p className="mt-3 text-sm">
+          <a href="/privacy" className="text-white/80 underline">
+            Privacy policy
+          </a>
         </p>
       </div>
     </div>
