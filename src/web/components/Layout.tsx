@@ -2,14 +2,8 @@ import { useEffect, type ReactNode } from "react";
 import { NavLink } from "react-router";
 import { prefetch } from "../api";
 import { useSession } from "../session";
+import { NAV } from "../tabs";
 
-const NAV = [
-  { to: "/", label: "Home", end: true, data: "/api/dashboard" },
-  { to: "/matches", label: "Matches", end: false, data: "/api/match-days" },
-  { to: "/people", label: "People", end: false, data: "/api/subscribers" },
-  { to: "/slots", label: "Slots", end: false, data: "/api/slots" },
-  { to: "/more", label: "More", end: false, data: null },
-];
 
 export function Layout({ children }: { children: ReactNode }) {
   const { config, user } = useSession();

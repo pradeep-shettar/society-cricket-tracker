@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { ApiFailure, get, post } from "./api";
+import { ApiFailure, get, post, prefetch } from "./api";
+import { NAV } from "./tabs";
 import type { Me } from "./types";
 
 interface Config {
@@ -38,7 +39,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
-        // Ask for both at once rather than one after the other.
+        // Ask for everything at once rather than one after the other, including
+        // the opening page's data (ignored if it turns out nobody is signed in).
+        const opening = NAV.find((n) => n.to === window.location.pathname)?.data;
+        if (opening) prefetch(opening);
         const [cfg] = await Promise.all([get<Config>("/api/config"), refresh()]);
         setConfig(cfg);
       } catch {
