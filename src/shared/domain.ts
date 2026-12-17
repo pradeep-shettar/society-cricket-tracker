@@ -147,6 +147,44 @@ export function formatDate(value: string, withYear = true): string {
   return withYear ? `${base} ${d.getUTCFullYear()}` : base;
 }
 
+export const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+/** 0 = Sunday … 6 = Saturday. */
+export function weekdayOf(date: string): number {
+  return new Date(`${date}T00:00:00Z`).getUTCDay();
+}
+
+export function addDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** The first date on or after `from` that falls on `weekday`. */
+export function nextWeekday(from: string, weekday: number): string {
+  return addDays(from, (weekday - weekdayOf(from) + 7) % 7);
+}
+
+/** Most slots one weekly booking may create: a year of one weekday. */
+export const MAX_BULK_SLOTS = 53;
+
+/**
+ * Every `weekday` from `from` to `until` (both included), oldest first.
+ * Stops after `limit + 1` dates so a careless range can't build a huge list;
+ * callers treat more than `limit` as "range too long".
+ */
+export function weeklyDates(from: string, until: string, weekday: number, limit = MAX_BULK_SLOTS): string[] {
+  if (!isValidDate(from) || !isValidDate(until) || until < from) return [];
+  const dates: string[] = [];
+  for (let d = nextWeekday(from, weekday); d <= until && dates.length <= limit; d = addDays(d, 7)) dates.push(d);
+  return dates;
+}
+
+/** Last day of the quarter after the one `date` falls in: a natural booking horizon. */
+export function endOfNextQuarter(date: string): string {
+  return addDays(quarterStart(nextQuarter(nextQuarter(quarterOf(date)))), -1);
+}
+
 /** "07:00" -> "7:00 AM" */
 export function formatTime(value: string | null | undefined): string {
   if (!value || !/^\d{2}:\d{2}$/.test(value)) return value ?? "";

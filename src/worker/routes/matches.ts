@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { istToday } from "../../shared/domain";
+import { istToday, MAX_BULK_SLOTS } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
 import { all, audit, feeInForce, first, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
@@ -114,6 +114,65 @@ r.post("/slots", async (c) => {
     audit(c, { action: "slot.create", entity: "slot", entityId: id, after: input }),
   ]);
   return c.json({ id }, 201);
+});
+
+const bulkSlotInput = slotInput.omit({ slotDate: true }).extend({
+  dates: z
+    .array(zDate)
+    .min(1, "Pick at least one date.")
+    .max(MAX_BULK_SLOTS, `Book at most ${MAX_BULK_SLOTS} slots at a time.`)
+    .refine((dates) => new Set(dates).size === dates.length, "The same date is listed twice."),
+});
+
+/**
+ * Book many slots with the same time, ground and fee (e.g. every Sunday 2 PM).
+ * Dates that already have a live slot at that start time are skipped, not
+ * duplicated. Everything is one INSERT … SELECT over a JSON list: the Workers
+ * free plan allows only 50 queries per request and 100 bound values per query.
+ */
+r.post("/slots/bulk", async (c) => {
+  requireAdmin(c);
+  const input = await body(c, bulkSlotInput);
+  const db = c.env.DB;
+  // A live (not removed, not cancelled) slot on that date at the same start time.
+  const liveSlotOn = (dateSql: string) =>
+    `s.slot_date = ${dateSql} AND s.start_time = ? AND s.voided_at IS NULL AND s.status <> 'cancelled'`;
+
+  const taken = await all<{ slot_date: string }>(
+    db,
+    `SELECT DISTINCT s.slot_date FROM slots s JOIN json_each(?) d ON ${liveSlotOn("d.value")}`,
+    JSON.stringify(input.dates),
+    input.startTime,
+  );
+  const skipped = taken.map((t) => t.slot_date).sort();
+  const toCreate = input.dates
+    .filter((d) => !skipped.includes(d))
+    .sort()
+    .map((slotDate) => ({ id: newId(), slotDate }));
+  if (toCreate.length === 0) return c.json({ created: [], skipped });
+
+  const now = nowIso();
+  const shared = { startTime: input.startTime, endTime: input.endTime ?? null, ground: input.ground, groundFeePaise: input.groundFeePaise, notes: input.notes };
+  await runBatch(db, [
+    stmt(
+      db,
+      `INSERT INTO slots (id, slot_date, start_time, end_time, ground, ground_fee_paise, notes, created_at, updated_at)
+       SELECT json_extract(r.value, '$.id'), json_extract(r.value, '$.slotDate'), ?, ?, ?, ?, ?, ?, ?
+         FROM json_each(?) r
+        WHERE NOT EXISTS (SELECT 1 FROM slots s WHERE ${liveSlotOn("json_extract(r.value, '$.slotDate')")})`,
+      input.startTime,
+      input.endTime ?? null,
+      input.ground,
+      input.groundFeePaise,
+      input.notes,
+      now,
+      now,
+      JSON.stringify(toCreate),
+      input.startTime,
+    ),
+    audit(c, { action: "slot.bulk_create", entity: "slot", after: { ...shared, slots: toCreate } }),
+  ]);
+  return c.json({ created: toCreate, skipped }, 201);
 });
 
 r.put("/slots/:id", async (c) => {

@@ -1,6 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
-import { formatDate, formatINR, istToday, paiseToInput, parseRupees } from "../../shared/domain";
+import {
+  endOfNextQuarter,
+  formatDate,
+  formatINR,
+  formatTime,
+  istToday,
+  MAX_BULK_SLOTS,
+  paiseToInput,
+  parseRupees,
+  weekdayOf,
+  WEEKDAYS,
+  weeklyDates,
+} from "../../shared/domain";
 import { del, errorMessage, post, put, useApi } from "../api";
 import { ReasonDialog } from "../components/dialogs";
 import { Actions, Empty, ErrorNote, Field, FormError, Loading, Modal, Section, SlotChip, SlotWhen } from "../components/ui";
@@ -60,6 +72,192 @@ function SlotDialog({ open, onClose, onSaved, editing }: { open: boolean; onClos
           </button>
           <button type="submit" className="btn btn-primary">
             {editing ? "Save slot" : "Book slot"}
+          </button>
+        </Actions>
+      </form>
+    </Modal>
+  );
+}
+
+/** The club's usual slot: the most common weekday and start time so far, else Sunday 2 PM. */
+function usualSlot(slots: SlotItem[]) {
+  const regular = slots.filter((s) => s.display !== "cancelled" && !s.movedFromDate);
+  const counts = new Map<string, number>();
+  for (const s of regular) {
+    const key = `${weekdayOf(s.slotDate)}|${s.startTime}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (!best) return { weekday: 0, startTime: "14:00", endTime: "", ground: "", fee: "" };
+  const [weekday, startTime] = best.split("|") as [string, string];
+  const latest = regular
+    .filter((s) => `${weekdayOf(s.slotDate)}|${s.startTime}` === best)
+    .sort((a, b) => b.slotDate.localeCompare(a.slotDate))[0];
+  return {
+    weekday: Number(weekday),
+    startTime,
+    endTime: latest?.endTime ?? "",
+    ground: latest?.ground ?? "",
+    fee: latest ? paiseToInput(latest.groundFeePaise) : "",
+  };
+}
+
+function WeeklySlotsDialog({
+  open,
+  slots,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  slots: SlotItem[];
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const [weekday, setWeekday] = useState(0);
+  const [from, setFrom] = useState("");
+  const [until, setUntil] = useState("");
+  const [startTime, setStartTime] = useState("14:00");
+  const [endTime, setEndTime] = useState("");
+  const [ground, setGround] = useState("");
+  const [fee, setFee] = useState("");
+  const [left, setLeft] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const usual = usualSlot(slots);
+    const today = istToday();
+    setWeekday(usual.weekday);
+    setFrom(today);
+    setUntil(endOfNextQuarter(today));
+    setStartTime(usual.startTime);
+    setEndTime(usual.endTime);
+    setGround(usual.ground);
+    setFee(usual.fee);
+    setLeft(new Set());
+    setError(null);
+    // Defaults are taken once, when the dialog opens, so a reload behind it doesn't wipe what the admin typed.
+  }, [open]);
+
+  const dates = useMemo(() => weeklyDates(from, until, weekday), [from, until, weekday]);
+  const tooMany = dates.length > MAX_BULK_SLOTS;
+  const booked = useMemo(
+    () => new Set(slots.filter((s) => s.display !== "cancelled" && s.startTime === startTime).map((s) => s.slotDate)),
+    [slots, startTime],
+  );
+  const chosen = tooMany ? [] : dates.filter((d) => !booked.has(d) && !left.has(d));
+  const feePaise = parseRupees(fee);
+  const dayName = WEEKDAYS[weekday] ?? "day";
+
+  const toggle = (d: string) =>
+    setLeft((prev) => {
+      const next = new Set(prev);
+      if (next.has(d)) next.delete(d);
+      else next.add(d);
+      return next;
+    });
+
+  return (
+    <Modal title="Book weekly slots" open={open} onClose={onClose}>
+      <FormError message={error} />
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (feePaise === null) return setError("Enter the ground fee for each slot, e.g. 3000.");
+          if (chosen.length === 0) return setError("There are no dates to book. Change the dates or tick some.");
+          setBusy(true);
+          setError(null);
+          try {
+            const res = await post<{ created: { id: string; slotDate: string }[]; skipped: string[] }>("/api/slots/bulk", {
+              dates: chosen,
+              startTime,
+              endTime: endTime || null,
+              ground: ground || null,
+              groundFeePaise: feePaise,
+              notes: null,
+            });
+            const n = res.created.length;
+            const extra = res.skipped.length ? ` ${res.skipped.length} already booked, left as they were.` : "";
+            onSaved(`Booked ${n} ${n === 1 ? "slot" : "slots"}.${extra}`);
+            onClose();
+          } catch (err) {
+            setError(errorMessage(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <Field label="Every">
+          {(id) => (
+            <select id={id} className="input" value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
+              {WEEKDAYS.map((name, i) => (
+                <option key={name} value={i}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="From">{(id) => <input id={id} type="date" className="input" value={from} onChange={(e) => setFrom(e.target.value)} required />}</Field>
+          <Field label="Until">{(id) => <input id={id} type="date" className="input" value={until} min={from} onChange={(e) => setUntil(e.target.value)} required />}</Field>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Starts">{(id) => <input id={id} type="time" className="input" value={startTime} onChange={(e) => setStartTime(e.target.value)} required />}</Field>
+          <Field label="Ends (optional)">{(id) => <input id={id} type="time" className="input" value={endTime} onChange={(e) => setEndTime(e.target.value)} />}</Field>
+        </div>
+        <Field label="Ground (optional)">{(id) => <input id={id} className="input" value={ground} onChange={(e) => setGround(e.target.value)} maxLength={80} />}</Field>
+        <Field label="Ground fee for each slot (₹)">
+          {(id) => <input id={id} className="input num" inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} required />}
+        </Field>
+
+        <fieldset className="mb-4">
+          <legend className="field-label">
+            {dayName}s at {formatTime(startTime)}
+          </legend>
+          {tooMany ? (
+            <p className="text-sm text-unpaid">That's more than {MAX_BULK_SLOTS} weeks. Pick a shorter range, up to a year at a time.</p>
+          ) : dates.length === 0 ? (
+            <p className="text-sm text-muted">No {dayName}s between those dates.</p>
+          ) : (
+            <>
+              <p className="mb-2 text-sm text-muted">Untick any date the ground isn't available.</p>
+              <ul className="max-h-64 overflow-y-auto rounded-md border border-line">
+                {dates.map((d) => {
+                  const already = booked.has(d);
+                  return (
+                    <li key={d} className="border-t border-line first:border-t-0">
+                      <label className={`flex items-center gap-3 px-3 py-2 ${already ? "text-muted" : ""}`}>
+                        <input
+                          type="checkbox"
+                          className="size-5 accent-outfield"
+                          checked={!already && !left.has(d)}
+                          disabled={already}
+                          onChange={() => toggle(d)}
+                        />
+                        <span className="flex-1">{formatDate(d)}</span>
+                        {already && <span className="text-sm">Already booked</span>}
+                      </label>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+        </fieldset>
+
+        {chosen.length > 0 && feePaise !== null && (
+          <p className="mb-2 text-sm">
+            {chosen.length} {chosen.length === 1 ? "slot" : "slots"} · {formatINR(chosen.length * feePaise)} in ground fees in total
+          </p>
+        )}
+        <Actions>
+          <button type="button" className="btn btn-secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={busy || chosen.length === 0}>
+            {busy ? "Booking…" : `Book ${chosen.length} ${chosen.length === 1 ? "slot" : "slots"}`}
           </button>
         </Actions>
       </form>
@@ -229,6 +427,8 @@ export function SlotsPage() {
   const [cancelling, setCancelling] = useState<SlotItem | null>(null);
   const [paying, setPaying] = useState<SlotItem | null>(null);
   const [removing, setRemoving] = useState<SlotItem | null>(null);
+  const [weekly, setWeekly] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   if (error) return <ErrorNote message={error} onRetry={reload} />;
   if (loading && !data) return <Loading />;
@@ -250,13 +450,41 @@ export function SlotsPage() {
   return (
     <div>
       <h1 className="mb-6 text-4xl">Reserved slots</h1>
-      <Section title="Coming up" action={isAdmin && <button className="btn btn-primary" onClick={() => setEditing(null)}>Book a slot</button>}>
+      {notice && (
+        <p role="status" className="mb-4 rounded-md bg-paid-bg px-4 py-3">
+          {notice}
+        </p>
+      )}
+      <Section
+        title="Coming up"
+        action={
+          isAdmin && (
+            <div className="flex flex-wrap justify-end gap-2">
+              <button className="btn btn-secondary" onClick={() => setEditing(null)}>
+                Book a slot
+              </button>
+              <button className="btn btn-primary" onClick={() => setWeekly(true)}>
+                Book weekly
+              </button>
+            </div>
+          )
+        }
+      >
         {upcoming.length === 0 ? <Empty>No slots booked ahead.</Empty> : <ul className="panel">{upcoming.map(row)}</ul>}
       </Section>
       <Section title="Played and cancelled">
         {past.length === 0 ? <Empty>Nothing yet.</Empty> : <ul className="panel">{past.map(row)}</ul>}
       </Section>
       <SlotDialog open={editing !== undefined} editing={editing ?? null} onClose={() => setEditing(undefined)} onSaved={reload} />
+      <WeeklySlotsDialog
+        open={weekly}
+        slots={slots}
+        onClose={() => setWeekly(false)}
+        onSaved={(message) => {
+          setNotice(message);
+          void reload();
+        }}
+      />
       <CancelDialog slot={cancelling} onClose={() => setCancelling(null)} onSaved={reload} />
       <GroundPaymentDialog slot={paying} onClose={() => setPaying(null)} onSaved={reload} />
       <ReasonDialog

@@ -443,6 +443,60 @@ describe("cancelled slots", () => {
   });
 });
 
+describe("weekly slot booking", () => {
+  const sundays = ["2027-01-10", "2027-01-03", "2027-01-17"];
+
+  it("books every date in one go and skips dates already booked at that time", async () => {
+    const res = await owner.post("/api/slots/bulk", { dates: sundays, startTime: "07:00", ground: "City ground", groundFeePaise: 300_000 });
+    expect(res.status).toBe(201);
+    expect(res.body.created.map((s: { slotDate: string }) => s.slotDate)).toEqual(["2027-01-10", "2027-01-17"]);
+    expect(res.body.skipped).toEqual(["2027-01-03"]);
+    const slots = (await owner.get("/api/slots")).body.slots.filter(
+      (s: { slotDate: string; startTime: string; display: string }) => sundays.includes(s.slotDate) && s.startTime === "07:00" && s.display !== "cancelled",
+    );
+    expect(slots).toHaveLength(3);
+    const jan10 = slots.find((s: { slotDate: string }) => s.slotDate === "2027-01-10");
+    expect(jan10).toMatchObject({ ground: "City ground", groundFeePaise: 300_000, status: "booked" });
+  });
+
+  it("does nothing the second time", async () => {
+    const res = await owner.post("/api/slots/bulk", { dates: sundays, startTime: "07:00", groundFeePaise: 300_000 });
+    expect(res.status).toBe(200);
+    expect(res.body.created).toEqual([]);
+    expect(res.body.skipped).toEqual(["2027-01-03", "2027-01-10", "2027-01-17"]);
+  });
+
+  it("allows another start time on the same day, and a date whose slot was cancelled", async () => {
+    const res = await owner.post("/api/slots/bulk", { dates: ["2027-01-10", "2026-12-27"], startTime: "14:00", groundFeePaise: 300_000 });
+    expect(res.status).toBe(201);
+    expect(res.body.created).toHaveLength(2);
+    const again = await owner.post("/api/slots/bulk", { dates: ["2026-12-27"], startTime: "07:00", groundFeePaise: 300_000 });
+    expect(again.body.created).toHaveLength(1);
+  });
+
+  it("writes one audit entry listing every slot", async () => {
+    const entries = (await owner.get("/api/audit-log?limit=100")).body.entries.filter((e: { action: string }) => e.action === "slot.bulk_create");
+    expect(entries.length).toBe(3);
+    const first = entries.find((e: { after: { slots: unknown[] } }) => e.after.slots.length === 2 && e.after.ground === "City ground");
+    expect(first.after.startTime).toBe("07:00");
+  });
+
+  it("refuses repeated dates, too many dates and non-admins", async () => {
+    expect((await owner.post("/api/slots/bulk", { dates: ["2027-02-07", "2027-02-07"], startTime: "07:00", groundFeePaise: 1 })).status).toBe(400);
+    const many = Array.from({ length: 54 }, (_, i) => new Date(Date.UTC(2028, 0, 2 + i * 7)).toISOString().slice(0, 10));
+    expect((await owner.post("/api/slots/bulk", { dates: many, startTime: "07:00", groundFeePaise: 1 })).status).toBe(400);
+    expect((await owner.post("/api/slots/bulk", { dates: [], startTime: "07:00", groundFeePaise: 1 })).status).toBe(400);
+    expect((await ravi.post("/api/slots/bulk", { dates: ["2027-02-07"], startTime: "07:00", groundFeePaise: 1 })).status).toBe(403);
+  });
+
+  it("books a full year of Sundays within the free plan's query limits", async () => {
+    const year = Array.from({ length: 53 }, (_, i) => new Date(Date.UTC(2029, 0, 7 + i * 7)).toISOString().slice(0, 10));
+    const res = await owner.post("/api/slots/bulk", { dates: year, startTime: "14:00", groundFeePaise: 250_000, notes: "Season 2029" });
+    expect(res.status).toBe(201);
+    expect(res.body.created).toHaveLength(53);
+  });
+});
+
 describe("audit log", () => {
   it("records admin changes with before and after", async () => {
     const res = await owner.get("/api/audit-log?limit=100");

@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   balanceSummary,
   buildUpiUri,
+  endOfNextQuarter,
   formatDate,
   formatINR,
+  MAX_BULK_SLOTS,
+  nextWeekday,
   groundShare,
   istToday,
   nameKey,
@@ -13,6 +16,7 @@ import {
   quarterOf,
   quarterStart,
   upiNote,
+  weeklyDates,
 } from "../src/shared/domain";
 
 describe("ground fee split", () => {
@@ -91,6 +95,28 @@ describe("dates and quarters", () => {
   });
   it("formats dates without time-zone drift", () => {
     expect(formatDate("2026-12-20")).toBe("Sun 20 Dec 2026");
+  });
+});
+
+describe("weekly slot dates", () => {
+  it("lists every Sunday in the range, both ends included", () => {
+    expect(weeklyDates("2026-12-17", "2027-01-10", 0)).toEqual(["2026-12-20", "2026-12-27", "2027-01-03", "2027-01-10"]);
+  });
+  it("starts on the from date when it is already that weekday", () => {
+    expect(nextWeekday("2026-12-20", 0)).toBe("2026-12-20");
+    expect(nextWeekday("2026-12-21", 0)).toBe("2026-12-27");
+  });
+  it("handles leap years and empty or backwards ranges", () => {
+    expect(weeklyDates("2028-02-26", "2028-03-05", 2)).toEqual(["2028-02-29"]);
+    expect(weeklyDates("2027-01-10", "2027-01-01", 0)).toEqual([]);
+    expect(weeklyDates("2027-01-04", "2027-01-09", 0)).toEqual([]);
+  });
+  it("stops just past the limit so a huge range can be refused", () => {
+    expect(weeklyDates("2027-01-01", "2035-12-31", 0)).toHaveLength(MAX_BULK_SLOTS + 1);
+  });
+  it("defaults the booking horizon to the end of next quarter", () => {
+    expect(endOfNextQuarter("2026-12-17")).toBe("2027-03-31");
+    expect(endOfNextQuarter("2027-02-10")).toBe("2027-06-30");
   });
 });
 

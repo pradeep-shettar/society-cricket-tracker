@@ -14,7 +14,7 @@ It runs entirely on free tiers (Cloudflare Workers + D1, Google sign-in, GitHub 
 
 - **Subscribed players** pay a fixed fee every quarter (Jan–Mar, Apr–Jun, Jul–Sep, Oct–Dec). Dues are raised automatically just after midnight IST on the first day of each quarter. Someone joining mid-quarter gets an amount an admin sets.
 - **Match days** link a booked ground slot to the teams playing (Brigadiers, Mavericks and any outside teams) and the unsubscribed guests who played for our teams. Marking a match played splits the ground fee equally across all teams in the slot. Outside teams owe their share, the fund pays ours, and each guest owes the match fee.
-- **Slots** are booked separately. If the ground cancels one, you record the replacement slot; the fee and its payment carry over.
+- **Slots** are booked separately, one at a time or weekly (for example every Sunday at 2 PM until the end of next quarter, unticking any dates the ground isn't available). If the ground cancels one, you record the replacement slot; the fee and its payment carry over.
 - **Balances** are shown green (paid), orange (part paid) or red (not paid), judged on what is outstanding now with the oldest charge paid first.
 - **Fund**: opening balance + money from subscribers, outside teams and guests − ground fees − balls.
 - **UPI QR payments**: every amount due gets a QR for the club's UPI ID with the amount filled in. Members tap "I've paid" with the 12-digit UPI reference; it counts once an admin confirms it.
