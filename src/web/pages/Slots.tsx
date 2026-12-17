@@ -46,7 +46,7 @@ function SlotDialog({
     setStartTime(editing?.startTime ?? "07:00");
     setEndTime(editing?.endTime ?? "");
     setGround(editing?.ground ?? "");
-    setFee(editing ? paiseToInput(editing.groundFeePaise) : groundFees?.ourTeamsPaise != null ? paiseToInput(groundFees.ourTeamsPaise) : "");
+    setFee(editing ? paiseToInput(editing.groundFeePaise) : groundFees?.perSlotPaise != null ? paiseToInput(groundFees.perSlotPaise) : "");
     setNotes(editing?.notes ?? "");
     setError(null);
   }, [open, editing]);
@@ -77,13 +77,7 @@ function SlotDialog({
         <Field label="Ground (optional)">{(id) => <input id={id} className="input" value={ground} onChange={(e) => setGround(e.target.value)} maxLength={80} />}</Field>
         <Field
           label="Ground fee (₹)"
-          hint={
-            editing?.status === "played"
-              ? "Changing it recalculates what outside teams owe."
-              : groundFees?.withOutsidePaise != null
-                ? `For our teams only. It switches to ${formatINR(groundFees.withOutsidePaise)} if an outside team joins the match day.`
-                : undefined
-          }
+          hint={editing?.status === "played" ? "Changing it recalculates what outside teams owe." : "What the ground charges us for this slot."}
         >
           {(id) => <input id={id} className="input num" inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} required />}
         </Field>
@@ -158,7 +152,7 @@ function WeeklySlotsDialog({
     setStartTime(usual.startTime);
     setEndTime(usual.endTime);
     setGround(usual.ground);
-    setFee(groundFees?.ourTeamsPaise != null ? paiseToInput(groundFees.ourTeamsPaise) : usual.fee);
+    setFee(groundFees?.perSlotPaise != null ? paiseToInput(groundFees.perSlotPaise) : usual.fee);
     setLeft(new Set());
     setError(null);
     // Defaults are taken once, when the dialog opens, so a reload behind it doesn't wipe what the admin typed.
@@ -234,11 +228,7 @@ function WeeklySlotsDialog({
         <Field label="Ground (optional)">{(id) => <input id={id} className="input" value={ground} onChange={(e) => setGround(e.target.value)} maxLength={80} />}</Field>
         <Field
           label="Ground fee for each slot (₹)"
-          hint={
-            groundFees?.withOutsidePaise != null
-              ? `For our teams only. A slot switches to ${formatINR(groundFees.withOutsidePaise)} if an outside team joins its match day.`
-              : undefined
-          }
+          hint="What the ground charges us for each slot."
         >
           {(id) => <input id={id} className="input num" inputMode="decimal" value={fee} onChange={(e) => setFee(e.target.value)} required />}
         </Field>

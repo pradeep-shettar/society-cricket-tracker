@@ -22,6 +22,8 @@ export interface MatchDayRow {
   slot_id: string;
   status: "scheduled" | "played";
   match_fee_paise: number | null;
+  /** Ground fee quoted to outside teams for this match (null when none play). */
+  quoted_ground_fee_paise: number | null;
   played_at: string | null;
   notes: string | null;
   version: number;

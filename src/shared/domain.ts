@@ -55,23 +55,21 @@ export function groundShare(groundFeePaise: number, teamCount: number): number {
 }
 
 export interface GroundFees {
-  /** What the ground charges when only our own teams play. */
-  ourTeamsPaise: number | null;
-  /** What it charges when at least one outside team plays. */
-  withOutsidePaise: number | null;
+  /** What the ground charges us per slot. New slots start at this; subscriptions share it. */
+  perSlotPaise: number | null;
+  /** The fee quoted to outside teams; they pay an equal share of it and the extra goes to the fund. */
+  outsideQuotePaise: number | null;
 }
 
+export type SubscriptionMode = "fixed" | "ground_share";
+
 /**
- * The ground fee for a slot, given whether an outside team plays in it.
- * Once both fees are set, a slot fee matching neither was set by hand for that
- * slot (a special rate) and is kept as it is.
+ * Each subscriber's equal share of the quarter's ground cost, rounded up to
+ * the rupee so the ground is always covered (any spare paise go to the fund).
  */
-export function groundFeeForMatch(slotFeePaise: number, hasOutsideTeam: boolean, fees: GroundFees): number {
-  const { ourTeamsPaise, withOutsidePaise } = fees;
-  if (ourTeamsPaise !== null && withOutsidePaise !== null && slotFeePaise !== ourTeamsPaise && slotFeePaise !== withOutsidePaise) {
-    return slotFeePaise;
-  }
-  return (hasOutsideTeam ? withOutsidePaise : ourTeamsPaise) ?? slotFeePaise;
+export function subscriptionShare(totalPaise: number, subscribers: number): number {
+  if (subscribers <= 0 || totalPaise <= 0) return 0;
+  return Math.ceil(totalPaise / subscribers / 100) * 100;
 }
 
 export interface ChargeForStatus {
@@ -115,6 +113,7 @@ export function quarterFeeStatus(
     const covered = Math.min(remaining, charge.amountPaise);
     remaining -= covered;
     if (charge.kind === "quarter_fee" && charge.quarter === quarter) {
+      if (charge.amountPaise === 0) return { status: "not_charged", feePaise: 0, paidPaise: 0 };
       const status = covered >= charge.amountPaise ? "paid" : covered > 0 ? "partial" : "unpaid";
       return { status, feePaise: charge.amountPaise, paidPaise: covered };
     }

@@ -1,6 +1,7 @@
-import { istToday, quarterEnd, quarterOf, quarterStart } from "../../shared/domain";
-import type { Env } from "../env";
-import { all, auditStatement, feeInForce, first, newId, nowIso, runBatch, stmt, SYSTEM_ACTOR, type Actor } from "../lib/db";
+import type { Context } from "hono";
+import { istToday, quarterEnd, quarterOf, quarterStart, subscriptionShare, type SubscriptionMode } from "../../shared/domain";
+import type { AppEnv, Env } from "../env";
+import { all, auditStatement, feeInForce, first, getSubscriptionMode, newId, nowIso, runBatch, stmt, SYSTEM_ACTOR, type Actor } from "../lib/db";
 
 export interface RaiseResult {
   quarter: string;
@@ -13,7 +14,7 @@ export interface RaiseResult {
  * The subscription for a quarter: the fee in force on its first day or, if
  * the fee was first set part-way through the quarter, that first fee.
  */
-export async function quarterFeeAmount(db: D1Database, quarter: string): Promise<number | null> {
+export async function fixedQuarterFee(db: D1Database, quarter: string): Promise<number | null> {
   const atStart = await feeInForce(db, "quarter_fee", quarterStart(quarter));
   if (atStart !== null) return atStart;
   const during = await first<{ amount_paise: number }>(
@@ -50,7 +51,7 @@ export async function raiseQuarterDues(
 ): Promise<RaiseResult> {
   const start = quarterStart(quarter);
   const feePaise = options.feeSetDuringQuarter
-    ? await quarterFeeAmount(db, quarter)
+    ? await fixedQuarterFee(db, quarter)
     : await feeInForce(db, "quarter_fee", start);
   if (feePaise === null) return { quarter, feePaise: null, created: 0, skippedReason: "no_fee_set" };
 
@@ -99,8 +100,156 @@ export async function raiseQuarterDues(
   return { quarter, feePaise, created: rows.length };
 }
 
-/** Cron entry point: make sure the current quarter's dues exist. */
-export async function runDailyJob(env: Env): Promise<RaiseResult> {
+// ---------------------------------------------------------------------------
+// Shared ground cost: the quarter's booked slots, split equally
+// ---------------------------------------------------------------------------
+
+/** Booked and played slots dated in the quarter (cancelled or removed ones don't count). */
+async function quarterGroundCost(db: D1Database, quarter: string) {
+  const row = await first<{ n: number; total: number }>(
+    db,
+    `SELECT COUNT(*) AS n, COALESCE(SUM(ground_fee_paise), 0) AS total FROM slots
+      WHERE voided_at IS NULL AND status <> 'cancelled' AND slot_date BETWEEN ? AND ?`,
+    quarterStart(quarter),
+    quarterEnd(quarter),
+  );
+  return { slotCount: row?.n ?? 0, totalPaise: row?.total ?? 0 };
+}
+
+/**
+ * Who shares a quarter's cost: everyone already charged for it, plus every
+ * active subscriber subscribed by its last day whose charge wasn't waived
+ * (a waived charge is a voided one, and stays waived).
+ */
+async function quarterParticipants(db: D1Database, quarter: string) {
+  return all<{ id: string; charge_id: string | null; amount_paise: number | null }>(
+    db,
+    `SELECT s.id, c.id AS charge_id, c.amount_paise
+       FROM subscribers s
+       LEFT JOIN charges c ON c.payer_type = 'subscriber' AND c.payer_id = s.id AND c.kind = 'quarter_fee'
+                          AND c.quarter = ? AND c.voided_at IS NULL
+      WHERE s.voided_at IS NULL
+        AND (c.id IS NOT NULL
+             OR (s.status = 'active' AND s.joined_on <= ?
+                 AND NOT EXISTS (SELECT 1 FROM charges w
+                                  WHERE w.payer_type = 'subscriber' AND w.payer_id = s.id
+                                    AND w.kind = 'quarter_fee' AND w.quarter = ?)))`,
+    quarter,
+    quarterEnd(quarter),
+    quarter,
+  );
+}
+
+export interface QuarterSubscription {
+  quarter: string;
+  mode: SubscriptionMode;
+  /** What each subscriber owes for the quarter (null: fixed mode with no fee set). */
+  feePaise: number | null;
+  /** Shared mode: the slots counted, their total cost and how many share it. */
+  slotCount: number;
+  totalPaise: number;
+  subscriberCount: number;
+}
+
+/** How this quarter's subscription is worked out, for showing on screen. */
+export async function quarterSubscription(db: D1Database, quarter: string): Promise<QuarterSubscription> {
+  const mode = await getSubscriptionMode(db);
+  if (mode === "fixed") {
+    return { quarter, mode, feePaise: await fixedQuarterFee(db, quarter), slotCount: 0, totalPaise: 0, subscriberCount: 0 };
+  }
+  const cost = await quarterGroundCost(db, quarter);
+  const people = await quarterParticipants(db, quarter);
+  return {
+    quarter,
+    mode,
+    feePaise: subscriptionShare(cost.totalPaise, people.length),
+    slotCount: cost.slotCount,
+    totalPaise: cost.totalPaise,
+    subscriberCount: people.length,
+  };
+}
+
+/**
+ * Bring every share of a quarter up to date: new subscribers get a charge,
+ * existing charges move to the new equal share. One UPDATE and one INSERT,
+ * however many subscribers, to stay within the free plan's query limits.
+ */
+export async function syncQuarterShares(db: D1Database, quarter: string, actor: Actor, ipHash: string | null) {
+  const cost = await quarterGroundCost(db, quarter);
+  const people = await quarterParticipants(db, quarter);
+  const sharePaise = subscriptionShare(cost.totalPaise, people.length);
+  const toUpdate = people.filter((p) => p.charge_id && p.amount_paise !== sharePaise).map((p) => p.charge_id as string);
+  const toAdd = sharePaise > 0 ? people.filter((p) => !p.charge_id).map((p) => ({ id: newId(), subscriberId: p.id })) : [];
+  if (toUpdate.length === 0 && toAdd.length === 0) return { quarter, sharePaise, updated: 0, created: 0 };
+
+  const now = nowIso();
+  const statements: D1PreparedStatement[] = [];
+  if (toUpdate.length > 0) {
+    statements.push(
+      stmt(
+        db,
+        `UPDATE charges SET amount_paise = ?, updated_at = ?, version = version + 1
+          WHERE id IN (SELECT value FROM json_each(?)) AND voided_at IS NULL`,
+        sharePaise,
+        now,
+        JSON.stringify(toUpdate),
+      ),
+    );
+  }
+  if (toAdd.length > 0) {
+    statements.push(
+      stmt(
+        db,
+        `INSERT INTO charges (id, payer_type, payer_id, kind, quarter, amount_paise, charge_date, created_at, created_by, updated_at)
+         SELECT json_extract(r.value, '$.id'), 'subscriber', json_extract(r.value, '$.subscriberId'), 'quarter_fee', ?, ?, ?, ?, ?, ?
+           FROM json_each(?) r
+          WHERE NOT EXISTS (SELECT 1 FROM charges c
+                             WHERE c.payer_type = 'subscriber' AND c.payer_id = json_extract(r.value, '$.subscriberId')
+                               AND c.kind = 'quarter_fee' AND c.quarter = ?)`,
+        quarter,
+        sharePaise,
+        quarterStart(quarter),
+        now,
+        actor.email,
+        now,
+        JSON.stringify(toAdd),
+        quarter,
+      ),
+    );
+  }
+  statements.push(
+    auditStatement(db, actor, ipHash, {
+      action: "dues.share",
+      entity: "quarter",
+      entityId: quarter,
+      after: { ...cost, subscribers: people.length, sharePaise, updated: toUpdate.length, added: toAdd.length },
+    }),
+  );
+  await runBatch(db, statements);
+  return { quarter, sharePaise, updated: toUpdate.length, created: toAdd.length };
+}
+
+/**
+ * After anything that changes a quarter's cost or who shares it: re-split the
+ * affected quarters (in shared mode only, and never quarters that haven't
+ * started; those are charged on their first day).
+ */
+export async function refreshShares(db: D1Database, dates: (string | null | undefined)[], actor: Actor, ipHash: string | null) {
+  if ((await getSubscriptionMode(db)) !== "ground_share") return;
+  const current = quarterOf(istToday());
+  const quarters = new Set(dates.filter((d): d is string => !!d).map(quarterOf));
+  for (const q of [...quarters].sort()) if (q <= current) await syncQuarterShares(db, q, actor, ipHash);
+}
+
+/** refreshShares for a request, acting as the signed-in admin. */
+export function refreshSharesAfter(c: Context<AppEnv>, dates: (string | null | undefined)[]) {
+  const user = c.get("user");
+  return refreshShares(c.env.DB, dates, { id: user?.id ?? null, email: user?.email ?? null }, c.get("ipHash") ?? null);
+}
+
+/** Cron entry point: make sure the current quarter's dues exist (and, when shared, are up to date). */
+export async function runDailyJob(env: Env) {
   const quarter = quarterOf(istToday());
+  if ((await getSubscriptionMode(env.DB)) === "ground_share") return syncQuarterShares(env.DB, quarter, SYSTEM_ACTOR, null);
   return raiseQuarterDues(env.DB, quarter, SYSTEM_ACTOR, null);
 }

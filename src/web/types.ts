@@ -1,4 +1,4 @@
-import type { BalanceStatus, GroundFees, PayerType, QuarterFee } from "../shared/domain";
+import type { BalanceStatus, GroundFees, PayerType, QuarterFee, SubscriptionMode } from "../shared/domain";
 
 export type Role = "owner" | "admin" | "viewer";
 export type UserStatus = "unlinked" | "pending" | "active" | "rejected" | "inactive";
@@ -91,12 +91,21 @@ export interface Subscriber extends Balance {
   quarterFee: QuarterFee;
 }
 
-export interface QuarterInfo {
+/** How a quarter's subscription is worked out. */
+export interface QuarterSubscription {
   quarter: string;
+  mode: SubscriptionMode;
+  /** What each subscriber owes for the quarter (null: fixed mode with no fee set). */
+  feePaise: number | null;
+  /** Shared mode: slots counted, their total cost, and how many share it. */
+  slotCount: number;
+  totalPaise: number;
+  subscriberCount: number;
+}
+
+export interface QuarterInfo extends QuarterSubscription {
   label: string;
   start: string;
-  /** The subscription for this quarter, or null if no quarterly fee is set yet. */
-  feePaise: number | null;
 }
 
 export interface OutsideTeam extends Balance {
@@ -142,6 +151,8 @@ export interface MatchDayDetail {
   notes: string | null;
   playedAt: string | null;
   matchFeePaise: number | null;
+  /** Ground fee quoted to outside teams for this match (null when none play). */
+  outsideQuotePaise: number | null;
   currentMatchFeePaise: number | null;
   slot: {
     id: string;
@@ -170,6 +181,8 @@ export interface Settings {
   quarterFeePaise: number | null;
   matchFeePaise: number | null;
   groundFees: GroundFees;
+  subscriptionMode: SubscriptionMode;
+  subscription: QuarterSubscription;
   upi: { upiId: string; payeeName: string } | null;
   fundOpening: { amountPaise: number; asOfDate: string | null } | null;
   joinCode: string | null;

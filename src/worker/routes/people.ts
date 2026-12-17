@@ -5,8 +5,8 @@ import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
 import { all, audit, first, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
 import { badRequest, conflict, notFound } from "../lib/errors";
-import { body, zDate, zName, zOptionalText, zPayerType, zReason, zVersion } from "../lib/validate";
-import { quarterFeeAmount } from "../services/dues";
+import { body, zDate, zName, zOptionalText, zPaise, zPayerType, zReason, zVersion } from "../lib/validate";
+import { quarterSubscription, refreshSharesAfter } from "../services/dues";
 import { balanceOf, balancesFor, payerName } from "../services/ledger";
 
 const r = new Hono<AppEnv>();
@@ -59,7 +59,7 @@ r.get("/subscribers", async (c) => {
   const balances = await balancesFor(db, "subscriber", undefined, quarter);
   const admin = isAdmin(user);
   return c.json({
-    quarter: { quarter, label: quarterLabel(quarter), start: quarterStart(quarter), feePaise: await quarterFeeAmount(db, quarter) },
+    quarter: { ...(await quarterSubscription(db, quarter)), label: quarterLabel(quarter), start: quarterStart(quarter) },
     subscribers: rows.map((s) => ({
       id: s.id,
       name: s.name,
@@ -96,10 +96,12 @@ async function assertUniqueSubscriberName(db: D1Database, name: string, exceptId
 const newSubscriberInput = subscriberInput.extend({
   /**
    * This quarter's subscription, decided while adding them: "owes" charges it
-   * now, "paid" also records that it was already paid. Left out, the usual
-   * rule applies (charged automatically if subscribed by the quarter's start).
+   * (in shared mode they simply join the split), "paid" also records a payment
+   * of paidPaise (the fixed fee if left out), "skip" waives this quarter.
+   * Left out, the usual rule applies.
    */
-  thisQuarter: z.enum(["owes", "paid"]).optional(),
+  thisQuarter: z.enum(["owes", "paid", "skip"]).optional(),
+  paidPaise: zPaise.optional(),
   paidMode: z.enum(["cash", "upi", "bank"]).default("cash"),
 });
 
@@ -125,57 +127,71 @@ r.post("/subscribers", async (c) => {
       now,
     ),
   ];
-  let feePaise: number | null = null;
+  const sub = await quarterSubscription(db, quarter);
+  const chargeStatement = (amountPaise: number, voided: boolean) =>
+    stmt(
+      db,
+      `INSERT INTO charges (id, payer_type, payer_id, kind, quarter, amount_paise, charge_date, created_at, created_by, updated_at,
+                            voided_at, voided_by, void_reason)
+       VALUES (?, 'subscriber', ?, 'quarter_fee', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      newId(),
+      id,
+      quarter,
+      amountPaise,
+      quarterStart(quarter),
+      now,
+      user.email,
+      now,
+      voided ? now : null,
+      voided ? user.email : null,
+      voided ? "Not charged this quarter (joined part-way through)" : null,
+    );
+  let paidPaise: number | null = null;
   if (input.thisQuarter) {
     if (input.status !== "active") throw badRequest("thisQuarter: only active subscribers pay a subscription");
-    feePaise = await quarterFeeAmount(db, quarter);
-    if (feePaise === null) throw conflict("no_fee_set", "Set the quarterly fee in Settings first.");
+    if (input.thisQuarter === "skip") {
+      statements.push(chargeStatement(0, true));
+    } else if (sub.mode === "fixed") {
+      if (sub.feePaise === null) throw conflict("no_fee_set", "Set the quarterly fee in Settings first.");
+      statements.push(chargeStatement(sub.feePaise, false));
+      if (input.thisQuarter === "paid") paidPaise = input.paidPaise ?? sub.feePaise;
+    } else if (input.thisQuarter === "paid") {
+      // Shared mode: the charge is created by the re-split below; just record what they paid.
+      if (!input.paidPaise) throw badRequest("paidPaise: enter how much they paid");
+      paidPaise = input.paidPaise;
+    }
+  }
+  if (paidPaise) {
     statements.push(
       stmt(
         db,
-        `INSERT INTO charges (id, payer_type, payer_id, kind, quarter, amount_paise, charge_date, created_at, created_by, updated_at)
-         VALUES (?, 'subscriber', ?, 'quarter_fee', ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO payments (id, payer_type, payer_id, amount_paise, paid_on, mode, note, status, recorded_by,
+                               decided_by, decided_at, created_at, updated_at)
+         VALUES (?, 'subscriber', ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?)`,
         newId(),
         id,
-        quarter,
-        feePaise,
-        quarterStart(quarter),
-        now,
+        paidPaise,
+        today,
+        input.paidMode,
+        `${quarterLabel(quarter)} subscription, paid before being added to the app`,
         user.email,
+        user.email,
+        now,
+        now,
         now,
       ),
     );
-    if (input.thisQuarter === "paid" && feePaise > 0) {
-      statements.push(
-        stmt(
-          db,
-          `INSERT INTO payments (id, payer_type, payer_id, amount_paise, paid_on, mode, note, status, recorded_by,
-                                 decided_by, decided_at, created_at, updated_at)
-           VALUES (?, 'subscriber', ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?)`,
-          newId(),
-          id,
-          feePaise,
-          today,
-          input.paidMode,
-          `${quarterLabel(quarter)} subscription, paid before being added to the app`,
-          user.email,
-          user.email,
-          now,
-          now,
-          now,
-        ),
-      );
-    }
   }
   statements.push(
     audit(c, {
       action: "subscriber.create",
       entity: "subscriber",
       entityId: id,
-      after: { ...input, name, ...(input.thisQuarter ? { quarter, feePaise } : {}) },
+      after: { ...input, name, ...(input.thisQuarter ? { quarter, mode: sub.mode } : {}) },
     }),
   );
   await runBatch(db, statements);
+  await refreshSharesAfter(c, [today, input.joinedOn]);
   return c.json({ id }, 201);
 });
 
@@ -207,6 +223,7 @@ r.put("/subscribers/:id", async (c) => {
       after: { name, joinedOn: input.joinedOn, status: input.status },
     }),
   ]);
+  await refreshSharesAfter(c, [istToday(), before.joined_on, input.joinedOn]);
   return c.json({ ok: true });
 });
 
@@ -218,11 +235,29 @@ r.delete("/subscribers/:id", async (c) => {
   const before = await first<SubscriberRow>(db, "SELECT * FROM subscribers WHERE id = ? AND voided_at IS NULL", id);
   if (!before) throw notFound("Subscriber");
   const login = await first(db, "SELECT id FROM app_users WHERE subscriber_id = ? AND status IN ('active', 'pending')", id);
-  if (login || (await inLedger(db, "subscriber", id))) {
+  // An unpaid subscription charge alone doesn't stop the removal of someone added by mistake: it goes too.
+  const other = await first<{ n: number }>(
+    db,
+    `SELECT (SELECT COUNT(*) FROM charges WHERE payer_type = 'subscriber' AND payer_id = ? AND voided_at IS NULL AND kind <> 'quarter_fee')
+          + (SELECT COUNT(*) FROM payments WHERE payer_type = 'subscriber' AND payer_id = ? AND voided_at IS NULL) AS n`,
+    id,
+    id,
+  );
+  if (login || (other?.n ?? 0) > 0) {
     throw conflict("in_use", "This subscriber has money records or a login. Mark them as Left instead.");
   }
   const now = nowIso();
   await runBatch(db, [
+    stmt(
+      db,
+      `UPDATE charges SET voided_at = ?, voided_by = ?, void_reason = ?, updated_at = ?, version = version + 1
+        WHERE payer_type = 'subscriber' AND payer_id = ? AND voided_at IS NULL`,
+      now,
+      user.email,
+      "Subscriber removed",
+      now,
+      id,
+    ),
     stmt(
       db,
       `UPDATE subscribers SET voided_at = ?, voided_by = ?, void_reason = ?, updated_at = ?, version = version + 1
@@ -235,6 +270,7 @@ r.delete("/subscribers/:id", async (c) => {
     ),
     audit(c, { action: "subscriber.void", entity: "subscriber", entityId: id, before: { name: before.name }, after: { reason } }),
   ]);
+  await refreshSharesAfter(c, [istToday(), before.joined_on]);
   return c.json({ ok: true });
 });
 

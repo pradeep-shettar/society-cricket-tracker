@@ -5,7 +5,6 @@ import {
   endOfNextQuarter,
   formatDate,
   formatINR,
-  groundFeeForMatch,
   MAX_BULK_SLOTS,
   nextWeekday,
   groundShare,
@@ -18,6 +17,7 @@ import {
   quarterLabel,
   quarterOf,
   quarterStart,
+  subscriptionShare,
   upiNote,
   weeklyDates,
 } from "../src/shared/domain";
@@ -119,18 +119,18 @@ describe("this quarter's subscription", () => {
   });
 });
 
-describe("ground fee with outside teams", () => {
-  const fees = { ourTeamsPaise: 300_000, withOutsidePaise: 500_000 };
-  it("uses the higher fee when an outside team plays, and back", () => {
-    expect(groundFeeForMatch(300_000, true, fees)).toBe(500_000);
-    expect(groundFeeForMatch(500_000, false, fees)).toBe(300_000);
+describe("shared ground cost", () => {
+  it("splits the quarter's slots equally, rounded up to the rupee", () => {
+    expect(subscriptionShare(3_600_000, 12)).toBe(300_000); // 12 Sundays × ₹3,000 ÷ 12
+    expect(subscriptionShare(3_600_000, 7)).toBe(514_300); // ₹5,142.86 → ₹5,143
   });
-  it("keeps a special rate set for one slot", () => {
-    expect(groundFeeForMatch(350_000, true, fees)).toBe(350_000);
+  it("is zero with no slots or nobody to share", () => {
+    expect(subscriptionShare(0, 5)).toBe(0);
+    expect(subscriptionShare(300_000, 0)).toBe(0);
   });
-  it("leaves the fee alone until the fees are set", () => {
-    expect(groundFeeForMatch(320_000, true, { ourTeamsPaise: null, withOutsidePaise: null })).toBe(320_000);
-    expect(groundFeeForMatch(320_000, true, { ourTeamsPaise: null, withOutsidePaise: 500_000 })).toBe(500_000);
+  it("treats a zero subscription as nothing charged", () => {
+    const zero = { amountPaise: 0, chargeDate: "2026-10-01", kind: "quarter_fee", quarter: "2026-Q4" };
+    expect(quarterFeeStatus([zero], 0, "2026-Q4").status).toBe("not_charged");
   });
 });
 

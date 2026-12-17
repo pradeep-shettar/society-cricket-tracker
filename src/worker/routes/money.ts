@@ -9,7 +9,7 @@ import {
 } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
-import { all, audit, first, getSetting, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
+import { all, audit, first, getSetting, getSubscriptionMode, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors";
 import {
   body,
@@ -24,7 +24,7 @@ import {
   zUpiRef,
   zVersion,
 } from "../lib/validate";
-import { raiseQuarterDues } from "../services/dues";
+import { raiseQuarterDues, refreshSharesAfter, syncQuarterShares } from "../services/dues";
 import { balanceOf, balancesFor, payerName } from "../services/ledger";
 
 const r = new Hono<AppEnv>();
@@ -320,13 +320,21 @@ r.post("/charges", async (c) => {
     ),
     audit(c, { action: "charge.create", entity: "charge", entityId: id, after: { ...input, quarter, chargeDate } }),
   ]);
+  if (quarter) await refreshSharesAfter(c, [quarterStart(quarter)]);
   return c.json({ id }, 201);
 });
 
 async function manualCharge(db: D1Database, id: string) {
-  const charge = await first<{ kind: string; amount_paise: number; note: string | null; payer_type: string; payer_id: string }>(
+  const charge = await first<{
+    kind: string;
+    amount_paise: number;
+    note: string | null;
+    payer_type: string;
+    payer_id: string;
+    quarter: string | null;
+  }>(
     db,
-    "SELECT kind, amount_paise, note, payer_type, payer_id FROM charges WHERE id = ? AND voided_at IS NULL",
+    "SELECT kind, amount_paise, note, payer_type, payer_id, quarter FROM charges WHERE id = ? AND voided_at IS NULL",
     id,
   );
   if (!charge) throw notFound("Charge");
@@ -345,6 +353,12 @@ r.put("/charges/:id", async (c) => {
   );
   const db = c.env.DB;
   const before = await manualCharge(db, id);
+  if (before.kind === "quarter_fee" && (await getSubscriptionMode(db)) === "ground_share") {
+    throw conflict(
+      "shared_subscription",
+      "Subscriptions are worked out from the quarter's slots. To let someone off this quarter, remove the charge instead.",
+    );
+  }
   await runBatch(db, [
     guardVersion(db, "charges", id, input.version),
     stmt(
@@ -386,6 +400,7 @@ r.delete("/charges/:id", async (c) => {
     ),
     audit(c, { action: "charge.void", entity: "charge", entityId: id, before, after: { reason } }),
   ]);
+  if (before.kind === "quarter_fee" && before.quarter) await refreshSharesAfter(c, [quarterStart(before.quarter)]);
   return c.json({ ok: true });
 });
 
@@ -394,6 +409,9 @@ r.post("/quarters/:quarter/raise-dues", async (c) => {
   const quarter = zQuarter.parse(c.req.param("quarter"));
   if (quarter > quarterOf(istToday())) throw badRequest("Dues can't be raised for a future quarter.");
   const input = await body(c, z.object({ includeJoinedDuringQuarter: z.boolean().optional() }));
+  if ((await getSubscriptionMode(c.env.DB)) === "ground_share") {
+    return c.json(await syncQuarterShares(c.env.DB, quarter, { id: user.id, email: user.email }, c.get("ipHash") ?? null));
+  }
   const result = await raiseQuarterDues(c.env.DB, quarter, { id: user.id, email: user.email }, c.get("ipHash"), {
     includeJoinedDuringQuarter: input.includeJoinedDuringQuarter,
     feeSetDuringQuarter: true,

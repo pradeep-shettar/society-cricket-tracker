@@ -558,58 +558,125 @@ describe("subscription tracking for this quarter", () => {
   });
 });
 
-describe("ground fee depends on outside teams", () => {
-  it("lets admins set both ground fees, and only admins", async () => {
-    expect((await owner.put("/api/settings/ground-fees", { ourTeamsPaise: 300_000, withOutsidePaise: 500_000 })).status).toBe(200);
-    expect((await ravi.put("/api/settings/ground-fees", { ourTeamsPaise: 1, withOutsidePaise: 1 })).status).toBe(403);
+describe("outside teams share a quoted ground fee", () => {
+  it("lets admins set the ground fee and the outside-team quote, and only admins", async () => {
+    expect((await owner.put("/api/settings/ground-fees", { perSlotPaise: 300_000, outsideQuotePaise: 500_000 })).status).toBe(200);
+    expect((await ravi.put("/api/settings/ground-fees", { perSlotPaise: 1, outsideQuotePaise: 1 })).status).toBe(403);
     const settings = await owner.get("/api/settings");
-    expect(settings.body.groundFees).toEqual({ ourTeamsPaise: 300_000, withOutsidePaise: 500_000 });
+    expect(settings.body.groundFees).toEqual({ perSlotPaise: 300_000, outsideQuotePaise: 500_000 });
   });
 
   const slotFee = async (id: string) =>
     (await owner.get("/api/slots")).body.slots.find((s: { id: string }) => s.id === id).groundFeePaise;
 
-  it("switches the slot to the outside-team fee and back", async () => {
-    const slot = (await owner.post("/api/slots", { slotDate: "2026-11-29", startTime: "16:00", groundFeePaise: 300_000 })).body.id;
-    ids.feeSlot = slot;
+  it("quotes ₹5,000 to outside teams while the slot keeps its real ₹3,000", async () => {
+    ids.feeSlot = (await owner.post("/api/slots", { slotDate: "2026-11-29", startTime: "16:00", groundFeePaise: 300_000 })).body.id;
     const md = await owner.post("/api/match-days", {
-      slotId: slot, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [],
+      slotId: ids.feeSlot, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [],
     });
     expect(md.status).toBe(201);
-    expect(md.body.groundFeePaise).toBe(500_000);
-    expect(await slotFee(slot)).toBe(500_000);
+    expect(md.body.outsideQuotePaise).toBe(500_000);
+    expect(await slotFee(ids.feeSlot)).toBe(300_000);
     ids.feeMatch = md.body.id;
-
-    const detail = await owner.get(`/api/match-days/${ids.feeMatch}`);
-    const back = await owner.put(`/api/match-days/${ids.feeMatch}`, {
-      slotId: slot, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [], guests: [], version: detail.body.version,
-    });
-    expect(back.status).toBe(200);
-    expect(await slotFee(slot)).toBe(300_000);
   });
 
-  it("splits the higher fee when the match is played", async () => {
-    let detail = await owner.get(`/api/match-days/${ids.feeMatch}`);
-    await owner.put(`/api/match-days/${ids.feeMatch}`, {
-      slotId: ids.feeSlot, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [], version: detail.body.version,
-    });
-    detail = await owner.get(`/api/match-days/${ids.feeMatch}`);
+  it("charges the outside team its share of the quote when played", async () => {
+    const detail = await owner.get(`/api/match-days/${ids.feeMatch}`);
     expect((await owner.post(`/api/match-days/${ids.feeMatch}/played`, { version: detail.body.version })).status).toBe(200);
     const after = await owner.get(`/api/match-days/${ids.feeMatch}`);
     const share = after.body.charges.find((c: { payerType: string }) => c.payerType === "outside_team");
     expect(share.amountPaise).toBe(166_700); // ₹5,000 ÷ 3 teams, to the rupee
+    expect(after.body.outsideQuotePaise).toBe(500_000);
+    expect(await slotFee(ids.feeSlot)).toBe(300_000);
   });
 
-  it("keeps a special rate, and an admin's typed fee wins", async () => {
-    const special = (await owner.post("/api/slots", { slotDate: "2027-02-14", startTime: "16:00", groundFeePaise: 350_000 })).body.id;
-    await owner.post("/api/match-days", { slotId: special, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [] });
-    expect(await slotFee(special)).toBe(350_000);
-
-    const typed = (await owner.post("/api/slots", { slotDate: "2027-02-21", startTime: "16:00", groundFeePaise: 300_000 })).body.id;
-    await owner.post("/api/match-days", {
-      slotId: typed, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [], groundFeePaise: 450_000,
+  it("keeps a typed quote, and has no quote without outside teams", async () => {
+    const typedSlot = (await owner.post("/api/slots", { slotDate: "2027-02-21", startTime: "16:00", groundFeePaise: 300_000 })).body.id;
+    const typed = await owner.post("/api/match-days", {
+      slotId: typedSlot, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [ids.riverside], guests: [], outsideQuotePaise: 450_000,
     });
-    expect(await slotFee(typed)).toBe(450_000);
+    expect(typed.body.outsideQuotePaise).toBe(450_000);
+    const plainSlot = (await owner.post("/api/slots", { slotDate: "2027-02-28", startTime: "16:00", groundFeePaise: 300_000 })).body.id;
+    const plain = await owner.post("/api/match-days", { slotId: plainSlot, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [], guests: [] });
+    expect(plain.body.outsideQuotePaise).toBeNull();
+  });
+});
+
+describe("subscriptions share the quarter's ground cost", () => {
+  const today = istToday();
+  const quarterInfo = async () => (await owner.get("/api/subscribers")).body;
+  const expectedShare = (total: number, n: number) => (n > 0 && total > 0 ? Math.ceil(total / n / 100) * 100 : 0);
+
+  it("splits the quarter's booked slots equally once switched on", async () => {
+    expect((await owner.put("/api/settings/subscription-mode", { mode: "ground_share" })).status).toBe(200);
+    expect((await owner.post("/api/slots", { slotDate: today, startTime: "05:00", groundFeePaise: 300_000 })).status).toBe(201);
+    const { quarter, subscribers } = await quarterInfo();
+    expect(quarter.mode).toBe("ground_share");
+    expect(quarter.totalPaise).toBeGreaterThanOrEqual(300_000);
+    expect(quarter.feePaise).toBe(expectedShare(quarter.totalPaise, quarter.subscriberCount));
+    const sharing = subscribers.filter((s: { quarterFee: { status: string } }) => s.quarterFee.status !== "not_charged");
+    expect(sharing).toHaveLength(quarter.subscriberCount);
+    for (const s of sharing) expect(s.quarterFee.feePaise).toBe(quarter.feePaise);
+  });
+
+  it("re-splits when a subscriber joins, and when they're removed again", async () => {
+    const before = (await quarterInfo()).quarter;
+    const hari = (await owner.post("/api/subscribers", { name: "Hari", joinedOn: today })).body.id;
+    const withHari = await quarterInfo();
+    expect(withHari.quarter.subscriberCount).toBe(before.subscriberCount + 1);
+    expect(withHari.quarter.feePaise).toBe(expectedShare(before.totalPaise, before.subscriberCount + 1));
+    const row = withHari.subscribers.find((s: { id: string }) => s.id === hari);
+    expect(row.quarterFee).toMatchObject({ status: "unpaid", feePaise: withHari.quarter.feePaise });
+
+    // Added by mistake: removable even though the split charged them.
+    expect((await owner.del(`/api/subscribers/${hari}`, { reason: "added twice" })).status).toBe(200);
+    const after = (await quarterInfo()).quarter;
+    expect(after.subscriberCount).toBe(before.subscriberCount);
+    expect(after.feePaise).toBe(before.feePaise);
+  });
+
+  it("re-splits when a slot is added or removed", async () => {
+    const before = (await quarterInfo()).quarter;
+    const extra = (await owner.post("/api/slots", { slotDate: today, startTime: "06:00", groundFeePaise: 300_000 })).body.id;
+    const more = (await quarterInfo()).quarter;
+    expect(more.totalPaise).toBe(before.totalPaise + 300_000);
+    expect(more.feePaise).toBe(expectedShare(more.totalPaise, more.subscriberCount));
+    expect((await owner.del(`/api/slots/${extra}`, { reason: "booked by mistake" })).status).toBe(200);
+    expect((await quarterInfo()).quarter.feePaise).toBe(before.feePaise);
+  });
+
+  it("records a payment from someone who already paid when added", async () => {
+    const res = await owner.post("/api/subscribers", { name: "Irfan", joinedOn: today, thisQuarter: "paid", paidPaise: 100_000, paidMode: "cash" });
+    expect(res.status).toBe(201);
+    const ledger = await owner.get(`/api/ledger/subscriber/${res.body.id}`);
+    expect(ledger.body.payments[0].amountPaise).toBe(100_000);
+    expect((await owner.post("/api/subscribers", { name: "Jaya", joinedOn: today, thisQuarter: "paid" })).status).toBe(400);
+  });
+
+  it("leaves a waived subscriber out of the split", async () => {
+    const res = await owner.post("/api/subscribers", { name: "Kavya", joinedOn: today, thisQuarter: "skip" });
+    const { quarter, subscribers } = await quarterInfo();
+    expect(subscribers.find((s: { id: string }) => s.id === res.body.id).quarterFee.status).toBe("not_charged");
+    expect(quarter.feePaise).toBe(expectedShare(quarter.totalPaise, quarter.subscriberCount));
+  });
+
+  it("won't let a shared subscription be edited by hand", async () => {
+    const ledger = await owner.get(`/api/ledger/subscriber/${ids.nikhil}`);
+    const charge = ledger.body.charges.find((ch: { kind: string }) => ch.kind === "quarter_fee");
+    const res = await owner.put(`/api/charges/${charge.id}`, { amountPaise: 1, reason: "trying", version: charge.version });
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("shared_subscription");
+  });
+
+  it("keeps shares up to date from the nightly job without changing anything needlessly", async () => {
+    const { runDailyJob } = await import("../src/worker/services/dues");
+    const result = await runDailyJob(ctx.env);
+    expect(result).toMatchObject({ updated: 0, created: 0 });
+  });
+
+  it("goes back to a fixed fee when switched off", async () => {
+    expect((await owner.put("/api/settings/subscription-mode", { mode: "fixed" })).status).toBe(200);
+    expect((await quarterInfo()).quarter.mode).toBe("fixed");
   });
 });
 

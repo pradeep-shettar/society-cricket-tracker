@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { formatDate, formatINR, formatTime, groundFeeForMatch, groundShare, paiseToInput, parseRupees } from "../../shared/domain";
+import { formatDate, formatINR, formatTime, groundShare, paiseToInput, parseRupees } from "../../shared/domain";
 import { ApiFailure, errorMessage, get, post, put } from "../api";
 import { Actions, Field, FormError, Loading, Modal } from "../components/ui";
 import type { MatchDayDetail, OutsideTeam, Player, Settings, SlotItem } from "../types";
@@ -35,7 +35,7 @@ export function MatchDayForm({
   const [outside, setOutside] = useState<string[]>([]);
   const [guests, setGuests] = useState<GuestPick[]>([]);
   const [notes, setNotes] = useState("");
-  /** What the admin typed for the ground fee; null follows the Settings rule. */
+  /** What the admin typed for the fee quoted to outside teams; null uses the default. */
   const [feeInput, setFeeInput] = useState<string | null>(null);
   const [newTeam, setNewTeam] = useState("");
   const [guestSearch, setGuestSearch] = useState("");
@@ -94,20 +94,12 @@ export function MatchDayForm({
   );
   const slot = openSlots.find((s) => s.id === slotId);
   const teamCount = internal.length + outside.length;
-  const fees = settings?.groundFees ?? { ourTeamsPaise: null, withOutsidePaise: null };
-  const ruleFee = slot ? groundFeeForMatch(slot.groundFeePaise, outside.length > 0, fees) : null;
-  const groundFee = feeInput !== null ? parseRupees(feeInput) : ruleFee;
-  const share = slot && groundFee !== null && teamCount > 0 ? groundShare(groundFee, teamCount) : null;
-  const feeReason =
-    feeInput !== null
-      ? null
-      : ruleFee !== null && slot && ruleFee !== slot.groundFeePaise
-        ? outside.length > 0
-          ? `Ground fee when an outside team plays (Settings). The slot was ${formatINR(slot.groundFeePaise)}.`
-          : `Ground fee for our teams only (Settings). The slot was ${formatINR(slot.groundFeePaise)}.`
-        : outside.length > 0 && fees.withOutsidePaise !== null && ruleFee === fees.withOutsidePaise
-          ? "Ground fee when an outside team plays (Settings)."
-          : null;
+  const hasOutside = outside.length > 0;
+  // Outside teams share the quoted fee (e.g. ₹5,000); the slot keeps what the ground really charges.
+  const defaultQuote = slot ? (editing?.outsideQuotePaise ?? settings?.groundFees.outsideQuotePaise ?? slot.groundFeePaise) : null;
+  const quote = !hasOutside ? null : feeInput !== null ? parseRupees(feeInput) : defaultQuote;
+  const feeSplit = hasOutside ? quote : (slot?.groundFeePaise ?? null);
+  const share = slot && feeSplit !== null && teamCount > 0 ? groundShare(feeSplit, teamCount) : null;
   const matchFee = editing?.matchFeePaise ?? settings?.matchFeePaise ?? null;
   const teamName = (id: string) => settings?.internalTeams.find((t) => t.id === id)?.name ?? id;
   const playerLabel = (p: Player) => `${p.name}${p.sharesName && p.phoneLast4 ? ` (…${p.phoneLast4})` : ""}`;
@@ -166,7 +158,7 @@ export function MatchDayForm({
             if (internal.length < 1) return setError("Pick at least one of our teams.");
             if (teamCount < 2) return setError("A match day needs at least two teams.");
             if (guests.some((g) => !internal.includes(g.internalTeamId))) return setError("Each guest must play for one of our teams in this match.");
-            if (groundFee === null) return setError("Enter the ground fee for this slot, e.g. 5000.");
+            if (hasOutside && quote === null) return setError("Enter the ground fee quoted to outside teams, e.g. 5000.");
             setBusy(true);
             const payload = {
               slotId,
@@ -174,7 +166,7 @@ export function MatchDayForm({
               outsideTeamIds: outside,
               guests,
               notes: notes.trim() || null,
-              groundFeePaise: groundFee,
+              ...(hasOutside && quote !== null ? { outsideQuotePaise: quote } : {}),
             };
             try {
               if (editing) {
@@ -322,20 +314,17 @@ export function MatchDayForm({
             {(id) => <input id={id} className="input" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={300} />}
           </Field>
 
-          {slot && (
+          {slot && hasOutside && (
             <Field
-              label="Ground fee for this slot (₹)"
-              hint={
-                feeReason ??
-                (editing?.status === "played" ? "Changing it recalculates what outside teams owe." : "Changes the slot's fee when you save.")
-              }
+              label="Ground fee quoted to outside teams (₹)"
+              hint={`The ground charges us ${formatINR(slot.groundFeePaise)}. Outside teams pay an equal share of this amount; the extra goes to the fund.`}
             >
               {(id) => (
                 <input
                   id={id}
                   className="input num"
                   inputMode="decimal"
-                  value={feeInput ?? (ruleFee !== null ? paiseToInput(ruleFee) : "")}
+                  value={feeInput ?? (defaultQuote !== null ? paiseToInput(defaultQuote) : "")}
                   onChange={(e) => setFeeInput(e.target.value)}
                   required
                 />
@@ -343,11 +332,17 @@ export function MatchDayForm({
             </Field>
           )}
 
-          {slot && share !== null && groundFee !== null && (
+          {slot && share !== null && feeSplit !== null && (
             <div className="mb-4 rounded-md bg-pavilion p-3 text-sm">
               <p>
-                {formatINR(groundFee)} ÷ {teamCount} teams = <strong className="num">{formatINR(share)}</strong> per team.
-                {outside.length > 0 ? ` Each outside team owes ${formatINR(share)}; the fund pays our teams' share.` : " The fund pays it all."}
+                {hasOutside ? (
+                  <>
+                    {formatINR(feeSplit)} ÷ {teamCount} teams = <strong className="num">{formatINR(share)}</strong> per team. Each outside team
+                    owes {formatINR(share)}.
+                  </>
+                ) : (
+                  <>No outside team, so nothing to collect for the ground from this match. The {formatINR(slot.groundFeePaise)} is the club's cost.</>
+                )}
               </p>
               {guests.length > 0 && (
                 <p className="mt-1">

@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import type { GroundFees } from "../../shared/domain";
+import type { GroundFees, SubscriptionMode } from "../../shared/domain";
 import type { AppEnv } from "../env";
 
 export const nowIso = () => new Date().toISOString();
@@ -104,13 +104,19 @@ export const SYSTEM_ACTOR: Actor = { id: null, email: "system" };
 export async function getGroundFees(db: D1Database): Promise<GroundFees> {
   const rows = await all<{ key: string; value: string }>(
     db,
-    "SELECT key, value FROM app_settings WHERE key IN ('ground_fee_our_teams_paise', 'ground_fee_with_outside_paise')",
+    "SELECT key, value FROM app_settings WHERE key IN ('ground_fee_paise', 'outside_ground_fee_paise')",
   );
   const get = (key: string) => {
     const v = rows.find((r) => r.key === key)?.value;
     return v === undefined || v === "" ? null : Number(v);
   };
-  return { ourTeamsPaise: get("ground_fee_our_teams_paise"), withOutsidePaise: get("ground_fee_with_outside_paise") };
+  return { perSlotPaise: get("ground_fee_paise"), outsideQuotePaise: get("outside_ground_fee_paise") };
+}
+
+/** How subscriptions are worked out: a fixed fee per quarter, or the quarter's ground cost shared equally. */
+export async function getSubscriptionMode(db: D1Database): Promise<SubscriptionMode> {
+  const row = await first<{ value: string }>(db, "SELECT value FROM app_settings WHERE key = 'subscription_mode'");
+  return row?.value === "ground_share" ? "ground_share" : "fixed";
 }
 
 /** Read a key from app_settings. */

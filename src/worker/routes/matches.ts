@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { groundFeeForMatch, istToday, MAX_BULK_SLOTS } from "../../shared/domain";
+import { istToday, MAX_BULK_SLOTS } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
 import { all, audit, feeInForce, first, getGroundFees, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
@@ -12,6 +12,7 @@ import {
   voidMatchChargesStatement,
   type SlotRow,
 } from "../services/matchday";
+import { refreshSharesAfter } from "../services/dues";
 
 const r = new Hono<AppEnv>();
 
@@ -113,6 +114,7 @@ r.post("/slots", async (c) => {
     ),
     audit(c, { action: "slot.create", entity: "slot", entityId: id, after: input }),
   ]);
+  await refreshSharesAfter(c, [input.slotDate]);
   return c.json({ id }, 201);
 });
 
@@ -172,6 +174,7 @@ r.post("/slots/bulk", async (c) => {
     ),
     audit(c, { action: "slot.bulk_create", entity: "slot", after: { ...shared, slots: toCreate } }),
   ]);
+  await refreshSharesAfter(c, toCreate.map((s) => s.slotDate));
   return c.json({ created: toCreate, skipped }, 201);
 });
 
@@ -201,16 +204,27 @@ r.put("/slots/:id", async (c) => {
     ),
   ];
 
+  const md = await first<{ id: string; quoted_ground_fee_paise: number | null }>(
+    db,
+    "SELECT id, quoted_ground_fee_paise FROM match_days WHERE slot_id = ? AND voided_at IS NULL",
+    id,
+  );
+  // A quote that was simply the slot's fee follows the slot; a separate quote (e.g. ₹5,000) stays.
+  const quoteBefore = md?.quoted_ground_fee_paise ?? null;
+  const quote = quoteBefore === before.ground_fee_paise ? input.groundFeePaise : quoteBefore;
+  if (md && quote !== quoteBefore) {
+    statements.push(stmt(db, "UPDATE match_days SET quoted_ground_fee_paise = ? WHERE id = ?", quote, md.id));
+  }
+
   // A played match follows its slot: recalculate shares and charges.
   if (before.status === "played") {
     if (input.slotDate > istToday()) throw badRequest("A played slot can't move to a future date.");
-    const md = await first<{ id: string }>(db, "SELECT id FROM match_days WHERE slot_id = ? AND voided_at IS NULL", id);
     const full = md ? await loadMatchDay(db, md.id) : null;
     if (full) {
       const { statements: sync, sharePaise } = await syncMatchCharges(db, {
         matchDayId: full.matchDay.id,
         slotDate: input.slotDate,
-        groundFeePaise: input.groundFeePaise,
+        groundFeePaise: quote ?? input.groundFeePaise,
         teamCount: full.teams.length,
         outsideTeamIds: full.teams.flatMap((t) => (t.outside_team_id ? [t.outside_team_id] : [])),
         guestPlayerIds: full.guests.map((g) => g.player_id),
@@ -240,6 +254,7 @@ r.put("/slots/:id", async (c) => {
     }),
   );
   await runBatch(db, statements);
+  await refreshSharesAfter(c, [before.slot_date, input.slotDate]);
   return c.json({ ok: true });
 });
 
@@ -306,6 +321,7 @@ r.post("/slots/:id/cancel", async (c) => {
       after: { status: "cancelled", reason: input.reason, newSlotId: newId_, newSlotDate: input.newSlotDate, newStartTime: input.newStartTime },
     }),
   ]);
+  await refreshSharesAfter(c, [slot.slot_date, input.newSlotDate]);
   return c.json({ id: newId_ }, 201);
 });
 
@@ -334,6 +350,7 @@ r.delete("/slots/:id", async (c) => {
     ),
     audit(c, { action: "slot.void", entity: "slot", entityId: id, before: { slotDate: slot.slot_date }, after: { reason } }),
   ]);
+  await refreshSharesAfter(c, [slot.slot_date]);
   return c.json({ ok: true });
 });
 
@@ -347,27 +364,25 @@ const matchInput = z.object({
   outsideTeamIds: z.array(zId).max(10),
   guests: z.array(z.object({ playerId: zId, internalTeamId: zId })).max(60),
   notes: zOptionalText(300),
-  /** The slot's ground fee for this match. Left out, it follows Settings: more when an outside team plays. */
-  groundFeePaise: zPaise.optional(),
+  /** Ground fee quoted to outside teams for this match. Left out, it comes from Settings. */
+  outsideQuotePaise: zPaise.optional(),
 });
 type MatchInput = z.infer<typeof matchInput>;
 
-/** The fee to charge for the slot, and a statement to store it if it changed. */
-async function groundFeeUpdate(db: D1Database, slot: SlotRow, input: MatchInput) {
-  const feePaise =
-    input.groundFeePaise ?? groundFeeForMatch(slot.ground_fee_paise, input.outsideTeamIds.length > 0, await getGroundFees(db));
-  const statement =
-    feePaise === slot.ground_fee_paise
-      ? null
-      : stmt(
-          db,
-          "UPDATE slots SET ground_fee_paise = ?, updated_at = ?, version = version + 1 WHERE id = ?",
-          feePaise,
-          nowIso(),
-          slot.id,
-        );
-  return { feePaise, statement, changed: feePaise !== slot.ground_fee_paise };
+/**
+ * The fee outside teams share for this match day: what the admin typed, else
+ * what was quoted before, else Settings, else the slot's own fee. Null when no
+ * outside team plays. The slot keeps its real fee either way.
+ */
+async function outsideQuote(db: D1Database, slot: SlotRow, outsideTeamCount: number, typed: number | undefined, before: number | null) {
+  if (outsideTeamCount === 0) return null;
+  if (typed !== undefined) return typed;
+  if (before !== null) return before;
+  return (await getGroundFees(db)).outsideQuotePaise ?? slot.ground_fee_paise;
 }
+
+/** The fee split into team shares: the quote when outside teams play, else the slot fee. */
+const feeToSplit = (slot: SlotRow, quoted: number | null) => quoted ?? slot.ground_fee_paise;
 
 async function checkComposition(db: D1Database, input: MatchInput) {
   const unique = (xs: string[]) => new Set(xs).size === xs.length;
@@ -510,6 +525,7 @@ r.get("/match-days/:id", async (c) => {
     playedAt: matchDay.played_at,
     matchFeePaise: matchDay.match_fee_paise,
     currentMatchFeePaise: currentMatchFee,
+    outsideQuotePaise: matchDay.quoted_ground_fee_paise,
     slot: {
       id: slot.id,
       slotDate: slot.slot_date,
@@ -545,29 +561,24 @@ r.post("/match-days", async (c) => {
   if (!slot) throw notFound("Slot");
   if (slot.status !== "booked") throw conflict("slot_not_open", "Pick a booked slot that hasn't been played or cancelled.");
   await checkComposition(db, input);
-  const ground = await groundFeeUpdate(db, slot, input);
+  const quoted = await outsideQuote(db, slot, input.outsideTeamIds.length, input.outsideQuotePaise, null);
   const id = newId();
   const now = nowIso();
   await runBatch(db, [
     stmt(
       db,
-      "INSERT INTO match_days (id, slot_id, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO match_days (id, slot_id, notes, quoted_ground_fee_paise, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
       id,
       input.slotId,
       input.notes,
+      quoted,
       now,
       now,
     ),
     ...compositionStatements(db, id, input, null, null),
-    ...(ground.statement ? [ground.statement] : []),
-    audit(c, {
-      action: "match_day.create",
-      entity: "match_day",
-      entityId: id,
-      after: { ...input, groundFeePaise: ground.feePaise, ...(ground.changed ? { groundFeeWas: slot.ground_fee_paise } : {}) },
-    }),
+    audit(c, { action: "match_day.create", entity: "match_day", entityId: id, after: { ...input, outsideQuotePaise: quoted } }),
   ]);
-  return c.json({ id, groundFeePaise: ground.feePaise }, 201);
+  return c.json({ id, outsideQuotePaise: quoted }, 201);
 });
 
 r.put("/match-days/:id", async (c) => {
@@ -587,15 +598,16 @@ r.put("/match-days/:id", async (c) => {
     slot = other;
   }
 
-  const ground = await groundFeeUpdate(db, slot, input);
+  const quoted = await outsideQuote(db, slot, input.outsideTeamIds.length, input.outsideQuotePaise, full.matchDay.quoted_ground_fee_paise);
   const statements: D1PreparedStatement[] = [
     guardVersion(db, "match_days", id, input.version),
-    ...(ground.statement ? [ground.statement] : []),
     stmt(
       db,
-      "UPDATE match_days SET slot_id = ?, notes = ?, updated_at = ?, version = version + 1 WHERE id = ?",
+      `UPDATE match_days SET slot_id = ?, notes = ?, quoted_ground_fee_paise = ?, updated_at = ?, version = version + 1
+        WHERE id = ?`,
       input.slotId,
       input.notes,
+      quoted,
       nowIso(),
       id,
     ),
@@ -606,7 +618,7 @@ r.put("/match-days/:id", async (c) => {
     const { statements: sync, sharePaise } = await syncMatchCharges(db, {
       matchDayId: id,
       slotDate: slot.slot_date,
-      groundFeePaise: ground.feePaise,
+      groundFeePaise: feeToSplit(slot, quoted),
       teamCount,
       outsideTeamIds: input.outsideTeamIds,
       guestPlayerIds: input.guests.map((g) => g.playerId),
@@ -627,13 +639,13 @@ r.put("/match-days/:id", async (c) => {
         teams: full.teams.map((t) => t.internal_team_id ?? t.outside_team_id),
         guests: full.guests.map((g) => ({ playerId: g.player_id, internalTeamId: g.internal_team_id })),
         notes: full.matchDay.notes,
-        groundFeePaise: slot.ground_fee_paise,
+        outsideQuotePaise: full.matchDay.quoted_ground_fee_paise,
       },
-      after: { ...input, groundFeePaise: ground.feePaise },
+      after: { ...input, outsideQuotePaise: quoted },
     }),
   );
   await runBatch(db, statements);
-  return c.json({ ok: true, groundFeePaise: ground.feePaise });
+  return c.json({ ok: true, outsideQuotePaise: quoted });
 });
 
 /** Splits the ground fee and raises outside-team and guest charges. */
@@ -655,10 +667,12 @@ r.post("/match-days/:id/played", async (c) => {
     throw conflict("match_fee_not_set", "Set the match fee in Settings before marking a match with guests as played.");
   }
   const feePaise = fee ?? 0;
+  const outsideCount = teams.filter((t) => t.outside_team_id).length;
+  const quoted = await outsideQuote(db, slot, outsideCount, undefined, matchDay.quoted_ground_fee_paise);
   const { statements: sync, sharePaise } = await syncMatchCharges(db, {
     matchDayId: id,
     slotDate: slot.slot_date,
-    groundFeePaise: slot.ground_fee_paise,
+    groundFeePaise: feeToSplit(slot, quoted),
     teamCount: teams.length,
     outsideTeamIds: teams.flatMap((t) => (t.outside_team_id ? [t.outside_team_id] : [])),
     guestPlayerIds: guests.map((g) => g.player_id),
@@ -670,9 +684,10 @@ r.post("/match-days/:id/played", async (c) => {
     guardVersion(db, "match_days", id, version),
     stmt(
       db,
-      `UPDATE match_days SET status = 'played', match_fee_paise = ?, played_at = ?, updated_at = ?,
-              version = version + 1 WHERE id = ?`,
+      `UPDATE match_days SET status = 'played', match_fee_paise = ?, quoted_ground_fee_paise = ?, played_at = ?,
+              updated_at = ?, version = version + 1 WHERE id = ?`,
       feePaise,
+      quoted,
       now,
       now,
       id,
@@ -689,6 +704,7 @@ r.post("/match-days/:id/played", async (c) => {
       after: {
         status: "played",
         groundFeePaise: slot.ground_fee_paise,
+        outsideQuotePaise: quoted,
         teams: teams.length,
         sharePaise,
         matchFeePaise: feePaise,

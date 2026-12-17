@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { formatDate, formatINR, istToday, paiseToInput, parseRupees, quarterLabel, quarterOf, type PayerType } from "../../shared/domain";
+import { formatDate, formatINR, istToday, paiseToInput, parseRupees, quarterLabel, quarterOf, type PayerType, type SubscriptionMode } from "../../shared/domain";
 import { errorMessage, get, post, put, useApi } from "../api";
 import { ErrorNote, Field, FormError, Loading, Section } from "../components/ui";
 import { useSession } from "../session";
@@ -122,6 +122,7 @@ export function SettingsPage() {
   const [feeFrom, setFeeFrom] = useState(istToday());
   const [groundOurs, setGroundOurs] = useState("");
   const [groundOutside, setGroundOutside] = useState("");
+  const [mode, setMode] = useState<SubscriptionMode>("fixed");
   const [upiId, setUpiId] = useState("");
   const [payeeName, setPayeeName] = useState("");
   const [opening, setOpening] = useState("");
@@ -134,8 +135,9 @@ export function SettingsPage() {
     setTeamNames(Object.fromEntries(data.internalTeams.map((t) => [t.id, t.name])));
     setUpiId(data.upi?.upiId ?? "");
     setPayeeName(data.upi?.payeeName ?? "");
-    setGroundOurs(data.groundFees.ourTeamsPaise !== null ? paiseToInput(data.groundFees.ourTeamsPaise) : "");
-    setGroundOutside(data.groundFees.withOutsidePaise !== null ? paiseToInput(data.groundFees.withOutsidePaise) : "");
+    setGroundOurs(data.groundFees.perSlotPaise !== null ? paiseToInput(data.groundFees.perSlotPaise) : "");
+    setGroundOutside(data.groundFees.outsideQuotePaise !== null ? paiseToInput(data.groundFees.outsideQuotePaise) : "");
+    setMode(data.subscriptionMode);
     setOpening(data.fundOpening ? paiseToInput(data.fundOpening.amountPaise) : "");
     setOpeningDate(data.fundOpening?.asOfDate ?? istToday());
   }, [data]);
@@ -154,50 +156,84 @@ export function SettingsPage() {
       <Section title="Fees">
         <div className="panel mb-4 grid grid-cols-2 gap-3 p-4">
           <div>
-            <p className="text-muted">Quarterly fee</p>
-            <p className="font-display text-3xl font-semibold num">{data.quarterFeePaise !== null ? formatINR(data.quarterFeePaise) : "Not set"}</p>
+            <p className="text-muted">{quarterLabel(quarter)} subscription</p>
+            <p className="font-display text-3xl font-semibold num">
+              {data.subscription.feePaise !== null ? formatINR(data.subscription.feePaise) : "Not set"}
+            </p>
+            {data.subscriptionMode === "ground_share" && (
+              <p className="text-sm text-muted">
+                {data.subscription.slotCount} slots, {formatINR(data.subscription.totalPaise)} ÷ {data.subscription.subscriberCount}
+              </p>
+            )}
           </div>
           <div>
             <p className="text-muted">Match fee per guest</p>
             <p className="font-display text-3xl font-semibold num">{data.matchFeePaise !== null ? formatINR(data.matchFeePaise) : "Not set"}</p>
           </div>
-        </div>
-        <div className="panel mb-4 grid grid-cols-2 gap-3 p-4">
           <div>
-            <p className="text-muted">Ground fee, our teams only</p>
+            <p className="text-muted">Ground fee per slot</p>
             <p className="font-display text-3xl font-semibold num">
-              {data.groundFees.ourTeamsPaise !== null ? formatINR(data.groundFees.ourTeamsPaise) : "Not set"}
+              {data.groundFees.perSlotPaise !== null ? formatINR(data.groundFees.perSlotPaise) : "Not set"}
             </p>
           </div>
           <div>
-            <p className="text-muted">Ground fee with an outside team</p>
+            <p className="text-muted">Quoted to outside teams</p>
             <p className="font-display text-3xl font-semibold num">
-              {data.groundFees.withOutsidePaise !== null ? formatINR(data.groundFees.withOutsidePaise) : "Not set"}
+              {data.groundFees.outsideQuotePaise !== null ? formatINR(data.groundFees.outsideQuotePaise) : "Not set"}
             </p>
           </div>
         </div>
         {isAdmin && (
           <Card
+            title="How subscriptions are worked out"
+            submitLabel="Save"
+            onSubmit={async () => {
+              await put("/api/settings/subscription-mode", { mode });
+              await reload();
+              return mode === "ground_share" ? "Subscriptions now share the quarter's slots." : "Subscriptions now use the fixed quarterly fee.";
+            }}
+          >
+            <fieldset className="mb-4">
+              <legend className="sr-only">Subscription</legend>
+              {(
+                [
+                  ["ground_share", "Share the quarter's ground cost", "Every slot booked in the quarter, at its ground fee, split equally among subscribers. Recalculated whenever a slot or subscriber is added or removed."],
+                  ["fixed", "A fixed fee per quarter", "Everyone pays the same set amount each quarter, whatever the bookings."],
+                ] as [SubscriptionMode, string, string][]
+              ).map(([value, label, hint]) => (
+                <label key={value} className="mb-2 flex items-start gap-3 rounded-md border border-line p-3 has-checked:border-outfield has-checked:bg-paid-bg">
+                  <input type="radio" name="mode" className="mt-1 size-5 accent-outfield" checked={mode === value} onChange={() => setMode(value)} />
+                  <span>
+                    <span className="block font-semibold">{label}</span>
+                    <span className="block text-sm text-muted">{hint}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          </Card>
+        )}
+        {isAdmin && (
+          <Card
             title="Ground fees"
-            description="What the ground charges per slot. New slots start at the first amount. When an outside team is added to a match day, the slot's fee switches to the second, and back if they drop out. A slot you gave a special rate keeps it."
+            description="The first is what the ground charges us per slot: new slots start at it, and shared subscriptions add it up. The second is what we quote to outside teams: they pay an equal share of it, and the extra goes to the fund."
             submitLabel="Save ground fees"
             onSubmit={async () => {
               const parse = (v: string) => (v.trim() === "" ? null : parseRupees(v));
-              const ourTeamsPaise = parse(groundOurs);
-              const withOutsidePaise = parse(groundOutside);
-              if ((groundOurs.trim() && ourTeamsPaise === null) || (groundOutside.trim() && withOutsidePaise === null)) {
+              const perSlotPaise = parse(groundOurs);
+              const outsideQuotePaise = parse(groundOutside);
+              if ((groundOurs.trim() && perSlotPaise === null) || (groundOutside.trim() && outsideQuotePaise === null)) {
                 throw new Error("Enter the fees in rupees, e.g. 3000.");
               }
-              await put("/api/settings/ground-fees", { ourTeamsPaise, withOutsidePaise });
+              await put("/api/settings/ground-fees", { perSlotPaise, outsideQuotePaise });
               await reload();
               return "Ground fees saved.";
             }}
           >
             <div className="grid gap-x-3 sm:grid-cols-2">
-              <Field label="Our teams only (₹)">
+              <Field label="Ground fee per slot (₹)">
                 {(id) => <input id={id} className="input num" inputMode="decimal" value={groundOurs} onChange={(e) => setGroundOurs(e.target.value)} />}
               </Field>
-              <Field label="When an outside team plays (₹)">
+              <Field label="Quoted to outside teams (₹)">
                 {(id) => <input id={id} className="input num" inputMode="decimal" value={groundOutside} onChange={(e) => setGroundOutside(e.target.value)} />}
               </Field>
             </div>
@@ -220,7 +256,7 @@ export function SettingsPage() {
               <Field label="Fee">
                 {(id) => (
                   <select id={id} className="input" value={feeKind} onChange={(e) => setFeeKind(e.target.value as typeof feeKind)}>
-                    <option value="quarter_fee">Quarterly fee</option>
+                    <option value="quarter_fee">{data.subscriptionMode === "fixed" ? "Quarterly fee" : "Quarterly fee (only used with a fixed fee)"}</option>
                     <option value="match_fee">Match fee per guest</option>
                   </select>
                 )}
@@ -246,11 +282,17 @@ export function SettingsPage() {
         {isAdmin && (
           <Card
             title={`Quarterly dues for ${quarterLabel(quarter)}`}
-            description="Raised automatically just after midnight on the first day of each quarter. Use this if you set the fee late. Running it twice never double-charges."
-            submitLabel="Raise dues now"
+            description={
+              data.subscriptionMode === "ground_share"
+                ? "Shares are recalculated by themselves after every change, and each night. Use this to recalculate now."
+                : "Raised automatically just after midnight on the first day of each quarter. Use this if you set the fee late. Running it twice never double-charges."
+            }
+            submitLabel={data.subscriptionMode === "ground_share" ? "Recalculate now" : "Raise dues now"}
             onSubmit={async () => {
-              const r = await post<{ created: number }>(`/api/quarters/${quarter}/raise-dues`, {});
-              return r.created === 0 ? "Everyone already has this quarter's dues." : `Raised dues for ${r.created} subscriber${r.created > 1 ? "s" : ""}.`;
+              const r = await post<{ created: number; updated?: number }>(`/api/quarters/${quarter}/raise-dues`, {});
+              await reload();
+              const changed = r.created + (r.updated ?? 0);
+              return changed === 0 ? "Everyone's dues for this quarter are already up to date." : `Updated dues for ${changed} subscriber${changed > 1 ? "s" : ""}.`;
             }}
           >
             <span />

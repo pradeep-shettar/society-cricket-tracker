@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { formatDate, formatINR, istToday, quarterEnd, type PayerType } from "../../shared/domain";
+import { formatDate, formatINR, istToday, paiseToInput, parseRupees, quarterEnd, subscriptionShare, type PayerType } from "../../shared/domain";
 import { ApiFailure, del, errorMessage, post, put, useApi } from "../api";
 import { LedgerDialog, PayDialog, ReasonDialog, RecordPaymentDialog } from "../components/dialogs";
 import { Actions, BalanceChip, Empty, ErrorNote, Field, FormError, Loading, Modal, Money, QuarterChip, Section } from "../components/ui";
@@ -149,8 +149,12 @@ function SubscriberDialog({
   const [status, setStatus] = useState<"active" | "left">("active");
   const [thisQuarter, setThisQuarter] = useState<QuarterChoice>("owes");
   const [paidMode, setPaidMode] = useState<"cash" | "upi" | "bank">("upi");
+  const [paidAmount, setPaidAmount] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const shared = quarter?.mode === "ground_share";
+  // Shared mode: what everyone's share becomes once this person joins the split.
+  const shareWithThem = quarter && shared ? subscriptionShare(quarter.totalPaise, quarter.subscriberCount + 1) : null;
   useEffect(() => {
     if (!open) return;
     setName(editing?.name ?? "");
@@ -158,28 +162,31 @@ function SubscriberDialog({
     setStatus(editing?.status ?? "active");
     setThisQuarter("owes");
     setPaidMode("upi");
+    setPaidAmount("");
     setError(null);
   }, [open, editing]);
   // Subscribed for the whole quarter: the quarter is owed either way, so "don't charge" isn't offered.
   const wholeQuarter = !!quarter && joinedOn <= quarter.start;
   const choice: QuarterChoice = wholeQuarter && thisQuarter === "skip" ? "owes" : thisQuarter;
   const askQuarter = !editing && status === "active" && !!quarter && joinedOn <= quarterEnd(quarter.quarter);
+  const canCharge = shared || quarter?.feePaise != null;
+  const suggestedPaid = shared ? shareWithThem : (quarter?.feePaise ?? null);
   return (
     <Modal title={editing ? "Edit subscriber" : "Add subscriber"} open={open} onClose={onClose}>
       <FormError message={error} />
       <form
         onSubmit={async (e) => {
           e.preventDefault();
+          let quarterFields = {};
+          if (!editing && askQuarter && canCharge) {
+            const paidPaise = choice === "paid" ? parseRupees(paidAmount || (suggestedPaid !== null ? paiseToInput(suggestedPaid) : "")) : null;
+            if (choice === "paid" && !paidPaise) return setError("Enter how much they paid, e.g. 1500.");
+            quarterFields = { thisQuarter: choice, paidMode, ...(paidPaise ? { paidPaise } : {}) };
+          }
           setBusy(true);
           try {
             if (editing) await put(`/api/subscribers/${editing.id}`, { name, joinedOn, status, version: editing.version });
-            else
-              await post("/api/subscribers", {
-                name,
-                joinedOn,
-                status,
-                ...(askQuarter && quarter?.feePaise != null && choice !== "skip" ? { thisQuarter: choice, paidMode } : {}),
-              });
+            else await post("/api/subscribers", { name, joinedOn, status, ...quarterFields });
             onSaved();
             onClose();
           } catch (err) {
@@ -192,7 +199,14 @@ function SubscriberDialog({
         <Field label="Name" hint="As members know them. Two people with one name? Add an initial.">
           {(id) => <input id={id} className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required />}
         </Field>
-        <Field label="Subscribed from" hint="From the next quarter on, the subscription is charged automatically on the quarter's first day.">
+        <Field
+          label="Subscribed from"
+          hint={
+            shared
+              ? "They share every quarter from this date on."
+              : "From the next quarter on, the subscription is charged automatically on the quarter's first day."
+          }
+        >
           {(id) => <input id={id} type="date" className="input" value={joinedOn} onChange={(e) => setJoinedOn(e.target.value)} required />}
         </Field>
         <Field label="Status">
@@ -206,16 +220,24 @@ function SubscriberDialog({
         {askQuarter && quarter && (
           <fieldset className="mb-4">
             <legend className="field-label">
-              {quarter.label} subscription{quarter.feePaise != null ? ` (${formatINR(quarter.feePaise)})` : ""}
+              {quarter.label} subscription
+              {!shared && quarter.feePaise != null ? ` (${formatINR(quarter.feePaise)})` : ""}
             </legend>
-            {quarter.feePaise == null ? (
+            {!canCharge ? (
               <p className="text-sm text-muted">Set the quarterly fee in Settings first. Then charge this quarter from the subscriber list.</p>
             ) : (
               <>
+                {shared && shareWithThem !== null && (
+                  <p className="mb-2 text-sm">
+                    {quarter.slotCount === 0
+                      ? "No slots booked this quarter yet, so nothing to share."
+                      : `${quarter.slotCount} slots, ${formatINR(quarter.totalPaise)} ÷ ${quarter.subscriberCount + 1} subscribers = ${formatINR(shareWithThem)} each once they join.`}
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-2">
                   {(
                     [
-                      ["owes", "Owes it"],
+                      ["owes", shared ? "Shares the cost" : "Owes it"],
                       ["paid", "Already paid"],
                       ...(wholeQuarter ? [] : [["skip", "Don't charge this quarter"]]),
                     ] as [QuarterChoice, string][]
@@ -229,10 +251,23 @@ function SubscriberDialog({
                 <p className="mt-2 text-sm text-muted">
                   {wholeQuarter
                     ? "Subscribed for the whole quarter, so this quarter is owed."
-                    : "Joined part-way through the quarter, so you decide."}
+                    : shared
+                      ? "Joined part-way through: they pay an equal share unless you choose not to charge them."
+                      : "Joined part-way through the quarter, so you decide."}
                 </p>
                 {choice === "paid" && (
-                  <div className="mt-4">
+                  <div className="mt-4 grid grid-cols-2 gap-3">
+                    <Field label="Amount paid (₹)">
+                      {(id) => (
+                        <input
+                          id={id}
+                          className="input num"
+                          inputMode="decimal"
+                          value={paidAmount || (suggestedPaid !== null ? paiseToInput(suggestedPaid) : "")}
+                          onChange={(e) => setPaidAmount(e.target.value)}
+                        />
+                      )}
+                    </Field>
                     <Field label="Paid by">
                       {(id) => (
                         <select id={id} className="input" value={paidMode} onChange={(e) => setPaidMode(e.target.value as typeof paidMode)}>
@@ -422,8 +457,15 @@ function SubscriptionSummary({
   return (
     <div className="panel mb-4 p-4">
       <p className="font-display text-2xl font-semibold">
-        {quarter.label} subscription{quarter.feePaise != null ? ` · ${formatINR(quarter.feePaise)} each` : ""}
+        {quarter.label} subscription{quarter.feePaise ? ` · ${formatINR(quarter.feePaise)} each` : ""}
       </p>
+      {quarter.mode === "ground_share" && (
+        <p className="mt-1 text-sm text-muted">
+          {quarter.slotCount === 0
+            ? "No slots booked this quarter yet, so nothing to share."
+            : `${quarter.slotCount} slot${quarter.slotCount === 1 ? "" : "s"} booked, ${formatINR(quarter.totalPaise)} in ground fees, split equally between ${quarter.subscriberCount} subscriber${quarter.subscriberCount === 1 ? "" : "s"}.`}
+        </p>
+      )}
       {quarter.feePaise == null ? (
         <p className="mt-1 text-muted">
           No quarterly fee yet. {isAdmin ? "Set it in Settings, then charge this quarter here." : "An admin will set it."}
@@ -446,7 +488,7 @@ function SubscriptionSummary({
           <p className="mt-1 text-muted">
             {toCollect > 0 ? `${formatINR(toCollect)} still to collect for ${quarter.label}.` : `Nothing left to collect for ${quarter.label}.`}
           </p>
-          {isAdmin && notCharged.length > 0 && (
+          {isAdmin && notCharged.length > 0 && quarter.mode === "fixed" && (
             <button className="btn btn-secondary mt-3" onClick={() => onChargeRest(notCharged)}>
               Charge {quarter.label.split(" ")[0]} to {notCharged.length} not charged
             </button>
@@ -623,7 +665,7 @@ export function PeoplePage() {
                   const login = s.hasLogin ? (isAdmin ? s.loginEmail : "Signed up") : s.loginPending ? "Waiting for approval" : "No login yet";
                   const thisQuarterDue = s.quarterFee.status === "not_charged" ? 0 : s.quarterFee.feePaise - s.quarterFee.paidPaise;
                   const otherDue = s.balancePaise - thisQuarterDue;
-                  const canCharge = isAdmin && s.status === "active" && s.quarterFee.status === "not_charged" && q.feePaise != null;
+                  const canCharge = isAdmin && s.status === "active" && s.quarterFee.status === "not_charged" && !!q.feePaise;
                   return (
                     <PersonRow
                       key={s.id}

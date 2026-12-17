@@ -8,11 +8,11 @@ const app = createApp({ verifyGoogleToken: verifyGoogleIdToken });
 export default {
   fetch: app.fetch,
 
-  // Cron (wrangler.jsonc "triggers"): raise the current quarter's dues once.
+  // Cron (wrangler.jsonc "triggers"): raise (or re-split) the current quarter's dues.
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(
       runDailyJob(env).then(
-        (r) => console.log(`dues ${r.quarter}: created ${r.created}${r.skippedReason ? ` (${r.skippedReason})` : ""}`),
+        (r) => console.log(`dues ${r.quarter}: created ${r.created}${"skippedReason" in r && r.skippedReason ? ` (${r.skippedReason})` : ""}`),
         (e: Error) => console.error(`dues job failed: ${e.message}`),
       ),
     );

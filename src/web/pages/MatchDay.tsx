@@ -77,6 +77,7 @@ export function MatchDayPage() {
             {formatTime(data.slot.startTime)}
             {data.slot.endTime ? `–${formatTime(data.slot.endTime)}` : ""}
             {data.slot.ground ? ` at ${data.slot.ground}` : ""} · ground fee {formatINR(data.slot.groundFeePaise)}
+            {data.outsideQuotePaise !== null ? ` · quoted ${formatINR(data.outsideQuotePaise)} to outside teams` : ""}
           </p>
         </div>
         <span className={`rounded-full px-3 py-1 text-sm font-semibold ${played ? "bg-paid-bg text-paid" : "bg-partial-bg text-partial"}`}>
@@ -125,7 +126,9 @@ export function MatchDayPage() {
         </ul>
         {!played && share === null && data.teams.length > 0 && (
           <p className="mt-2 text-sm text-muted">
-            Each team's share will be {formatINR(groundShare(data.slot.groundFeePaise, data.teams.length))} once marked played.
+            {data.outsideQuotePaise !== null
+              ? `Each outside team will owe ${formatINR(groundShare(data.outsideQuotePaise, data.teams.length))} (${formatINR(data.outsideQuotePaise)} ÷ ${data.teams.length} teams) once marked played.`
+              : "No outside team plays, so there's nothing to collect for the ground from this match."}
           </p>
         )}
       </Section>

@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { cleanName, istToday } from "../../shared/domain";
+import { cleanName, istToday, quarterOf } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin, requireOwner } from "../lib/auth";
-import { all, audit, feeInForce, first, getGroundFees, getSetting, newId, nowIso, runBatch, setSettingStatement, stmt } from "../lib/db";
+import { all, audit, feeInForce, first, getGroundFees, getSetting, getSubscriptionMode, newId, nowIso, runBatch, setSettingStatement, stmt } from "../lib/db";
 import { notFound } from "../lib/errors";
 import { randomJoinCode } from "../lib/security";
 import { body, query, zDate, zName, zPaise, zUpiId } from "../lib/validate";
+import { quarterSubscription, refreshSharesAfter } from "../services/dues";
 import { balanceOf, balancesFor, fundSummary } from "../services/ledger";
 import { listSlots } from "./matches";
 
@@ -105,6 +106,8 @@ r.get("/settings", async (c) => {
     quarterFeePaise: await feeInForce(db, "quarter_fee", today),
     matchFeePaise: await feeInForce(db, "match_fee", today),
     groundFees: await getGroundFees(db),
+    subscriptionMode: await getSubscriptionMode(db),
+    subscription: await quarterSubscription(db, quarterOf(today)),
     upi: upiId && payeeName ? { upiId, payeeName } : null,
     fundOpening:
       openingPaise !== null
@@ -147,17 +150,32 @@ r.put("/settings/fees", async (c) => {
   return c.json({ ok: true });
 });
 
-/** What the ground charges per slot: with only our teams, and when an outside team plays. */
+/** What the ground charges us per slot, and what we quote to outside teams. */
 r.put("/settings/ground-fees", async (c) => {
   const user = requireAdmin(c);
-  const input = await body(c, z.object({ ourTeamsPaise: zPaise.nullable(), withOutsidePaise: zPaise.nullable() }));
+  const input = await body(c, z.object({ perSlotPaise: zPaise.nullable(), outsideQuotePaise: zPaise.nullable() }));
   const db = c.env.DB;
   const before = await getGroundFees(db);
+  const value = (v: number | null) => (v === null ? "" : String(v));
   await runBatch(db, [
-    setSettingStatement(db, "ground_fee_our_teams_paise", input.ourTeamsPaise === null ? "" : String(input.ourTeamsPaise), user.email),
-    setSettingStatement(db, "ground_fee_with_outside_paise", input.withOutsidePaise === null ? "" : String(input.withOutsidePaise), user.email),
+    setSettingStatement(db, "ground_fee_paise", value(input.perSlotPaise), user.email),
+    setSettingStatement(db, "outside_ground_fee_paise", value(input.outsideQuotePaise), user.email),
     audit(c, { action: "settings.ground_fees", entity: "settings", entityId: "ground_fees", before, after: input }),
   ]);
+  return c.json({ ok: true });
+});
+
+/** A fixed fee per quarter, or the quarter's booked slots shared equally among subscribers. */
+r.put("/settings/subscription-mode", async (c) => {
+  const user = requireAdmin(c);
+  const { mode } = await body(c, z.object({ mode: z.enum(["fixed", "ground_share"]) }));
+  const db = c.env.DB;
+  const before = await getSubscriptionMode(db);
+  await runBatch(db, [
+    setSettingStatement(db, "subscription_mode", mode, user.email),
+    audit(c, { action: "settings.subscription_mode", entity: "settings", entityId: "subscription_mode", before: { mode: before }, after: { mode } }),
+  ]);
+  await refreshSharesAfter(c, [istToday()]);
   return c.json({ ok: true });
 });
 
