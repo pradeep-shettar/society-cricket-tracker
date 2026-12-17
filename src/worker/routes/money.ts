@@ -9,7 +9,7 @@ import {
 } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
-import { all, audit, first, getSetting, getSubscriptionMode, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
+import { all, audit, first, getQuarterShift, getSetting, getSubscriptionMode, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
 import { badRequest, conflict, forbidden, notFound } from "../lib/errors";
 import {
   body,
@@ -24,7 +24,7 @@ import {
   zUpiRef,
   zVersion,
 } from "../lib/validate";
-import { raiseQuarterDues, refreshSharesAfter, syncQuarterShares } from "../services/dues";
+import { currentQuarter, raiseQuarterDues, refreshSharesAfter, syncQuarterShares } from "../services/dues";
 import { balanceOf, balancesFor, payerName } from "../services/ledger";
 
 const r = new Hono<AppEnv>();
@@ -292,7 +292,7 @@ r.post("/charges", async (c) => {
     if (input.payerType !== "subscriber") throw badRequest("Quarter fees apply to subscribers only.");
     if (!input.quarter) throw badRequest("quarter: required for a quarter fee");
     quarter = input.quarter;
-    chargeDate = input.chargeDate ?? quarterStart(quarter);
+    chargeDate = input.chargeDate ?? quarterStart(quarter, await getQuarterShift(db));
   }
   if (input.kind === "opening") {
     chargeDate = input.chargeDate ?? (await getSetting(db, "fund_opening_date")) ?? istToday();
@@ -320,7 +320,7 @@ r.post("/charges", async (c) => {
     ),
     audit(c, { action: "charge.create", entity: "charge", entityId: id, after: { ...input, quarter, chargeDate } }),
   ]);
-  if (quarter) await refreshSharesAfter(c, [quarterStart(quarter)]);
+  if (quarter) await refreshSharesAfter(c, [quarterStart(quarter, await getQuarterShift(db))]);
   return c.json({ id }, 201);
 });
 
@@ -400,14 +400,16 @@ r.delete("/charges/:id", async (c) => {
     ),
     audit(c, { action: "charge.void", entity: "charge", entityId: id, before, after: { reason } }),
   ]);
-  if (before.kind === "quarter_fee" && before.quarter) await refreshSharesAfter(c, [quarterStart(before.quarter)]);
+  if (before.kind === "quarter_fee" && before.quarter) {
+    await refreshSharesAfter(c, [quarterStart(before.quarter, await getQuarterShift(db))]);
+  }
   return c.json({ ok: true });
 });
 
 r.post("/quarters/:quarter/raise-dues", async (c) => {
   const user = requireAdmin(c);
   const quarter = zQuarter.parse(c.req.param("quarter"));
-  if (quarter > quarterOf(istToday())) throw badRequest("Dues can't be raised for a future quarter.");
+  if (quarter > (await currentQuarter(c.env.DB))) throw badRequest("Dues can't be raised for a future quarter.");
   const input = await body(c, z.object({ includeJoinedDuringQuarter: z.boolean().optional() }));
   if ((await getSubscriptionMode(c.env.DB)) === "ground_share") {
     return c.json(await syncQuarterShares(c.env.DB, quarter, { id: user.id, email: user.email }, c.get("ipHash") ?? null));
@@ -570,7 +572,7 @@ r.get("/pay/:payerType/:payerId", async (c) => {
   const amountPaise = Math.max(balance.balancePaise, 0);
   const firstName = name.split(" ")[0] ?? name;
   const note =
-    payerType === "subscriber" ? `Cricket ${quarterOf(istToday())} ${firstName}` : `Cricket match ${firstName}`;
+    payerType === "subscriber" ? `Cricket ${await currentQuarter(db)} ${firstName}` : `Cricket match ${firstName}`;
   return c.json({
     payerName: name,
     payeeName,

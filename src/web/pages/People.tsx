@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { formatDate, formatINR, istToday, paiseToInput, parseRupees, quarterEnd, subscriptionShare, type PayerType } from "../../shared/domain";
+import { formatDate, formatINR, istToday, paiseToInput, parseRupees, subscriptionShare, type PayerType } from "../../shared/domain";
 import { ApiFailure, del, errorMessage, post, put, useApi } from "../api";
 import { LedgerDialog, PayDialog, ReasonDialog, RecordPaymentDialog } from "../components/dialogs";
 import { Actions, BalanceChip, Empty, ErrorNote, Field, FormError, Loading, Modal, Money, QuarterChip, Section } from "../components/ui";
@@ -168,7 +168,7 @@ function SubscriberDialog({
   // Subscribed for the whole quarter: the quarter is owed either way, so "don't charge" isn't offered.
   const wholeQuarter = !!quarter && joinedOn <= quarter.start;
   const choice: QuarterChoice = wholeQuarter && thisQuarter === "skip" ? "owes" : thisQuarter;
-  const askQuarter = !editing && status === "active" && !!quarter && joinedOn <= quarterEnd(quarter.quarter);
+  const askQuarter = !editing && status === "active" && !!quarter && joinedOn <= quarter.end;
   const canCharge = shared || quarter?.feePaise != null;
   const suggestedPaid = shared ? shareWithThem : (quarter?.feePaise ?? null);
   return (
@@ -490,7 +490,7 @@ function SubscriptionSummary({
           </p>
           {isAdmin && notCharged.length > 0 && quarter.mode === "fixed" && (
             <button className="btn btn-secondary mt-3" onClick={() => onChargeRest(notCharged)}>
-              Charge {quarter.label.split(" ")[0]} to {notCharged.length} not charged
+              Charge {quarter.shortLabel} to {notCharged.length} not charged
             </button>
           )}
         </>
@@ -677,14 +677,14 @@ export function PeoplePage() {
                         </>
                       }
                       balance={s}
-                      chip={s.status === "active" ? <QuarterChip status={s.quarterFee.status} quarterLabel={q.label} /> : undefined}
+                      chip={s.status === "active" ? <QuarterChip status={s.quarterFee.status} months={q.shortLabel} /> : undefined}
                       onOpen={() => setLedger(t)}
                       actions={
                         isAdmin && (
                           <>
                             {canCharge && (
                               <button className="btn btn-secondary btn-small" onClick={() => setCharging({ subs: [s], single: true })}>
-                                Charge {q.label.split(" ")[0]}
+                                Charge {q.shortLabel}
                               </button>
                             )}
                             {adminActions(t, () => setEditSub(s))}

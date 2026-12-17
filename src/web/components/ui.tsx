@@ -30,10 +30,9 @@ const QUARTER_STYLE: Record<QuarterFeeStatus, { label: string; cls: string }> = 
   not_charged: { label: "not charged", cls: "bg-cancelled-bg text-cancelled" },
 };
 
-/** "Oct–Dec paid": whether this quarter's subscription is paid, in colour and words. */
-export function QuarterChip({ status, quarterLabel }: { status: QuarterFeeStatus; quarterLabel: string }) {
+/** "Dec–Feb paid": whether this quarter's subscription is paid, in colour and words. */
+export function QuarterChip({ status, months }: { status: QuarterFeeStatus; months: string }) {
   const s = QUARTER_STYLE[status];
-  const months = quarterLabel.split(" ")[0];
   return (
     <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${s.cls}`}>
       <span aria-hidden className="size-2 rounded-full bg-current" />

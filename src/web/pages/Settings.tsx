@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { formatDate, formatINR, istToday, paiseToInput, parseRupees, quarterLabel, quarterOf, type PayerType, type SubscriptionMode } from "../../shared/domain";
+import { formatDate, formatINR, istToday, paiseToInput, parseRupees, QUARTER_CYCLES, type PayerType, type SubscriptionMode } from "../../shared/domain";
 import { errorMessage, get, post, put, useApi } from "../api";
 import { ErrorNote, Field, FormError, Loading, Section } from "../components/ui";
 import { useSession } from "../session";
@@ -123,6 +123,7 @@ export function SettingsPage() {
   const [groundOurs, setGroundOurs] = useState("");
   const [groundOutside, setGroundOutside] = useState("");
   const [mode, setMode] = useState<SubscriptionMode>("fixed");
+  const [startMonth, setStartMonth] = useState(1);
   const [upiId, setUpiId] = useState("");
   const [payeeName, setPayeeName] = useState("");
   const [opening, setOpening] = useState("");
@@ -138,6 +139,7 @@ export function SettingsPage() {
     setGroundOurs(data.groundFees.perSlotPaise !== null ? paiseToInput(data.groundFees.perSlotPaise) : "");
     setGroundOutside(data.groundFees.outsideQuotePaise !== null ? paiseToInput(data.groundFees.outsideQuotePaise) : "");
     setMode(data.subscriptionMode);
+    setStartMonth(data.quarterStartMonth);
     setOpening(data.fundOpening ? paiseToInput(data.fundOpening.amountPaise) : "");
     setOpeningDate(data.fundOpening?.asOfDate ?? istToday());
   }, [data]);
@@ -147,7 +149,8 @@ export function SettingsPage() {
   if (!data) return null;
 
   const joinLink = data.joinCode ? `${window.location.origin}/join?code=${data.joinCode}` : null;
-  const quarter = quarterOf(istToday());
+  const quarter = data.subscription.quarter;
+  const quarterName = data.subscription.label;
 
   return (
     <div>
@@ -156,7 +159,7 @@ export function SettingsPage() {
       <Section title="Fees">
         <div className="panel mb-4 grid grid-cols-2 gap-3 p-4">
           <div>
-            <p className="text-muted">{quarterLabel(quarter)} subscription</p>
+            <p className="text-muted">{quarterName} subscription</p>
             <p className="font-display text-3xl font-semibold num">
               {data.subscription.feePaise !== null ? formatINR(data.subscription.feePaise) : "Not set"}
             </p>
@@ -183,6 +186,34 @@ export function SettingsPage() {
             </p>
           </div>
         </div>
+        {isAdmin && (
+          <Card
+            title="Quarters"
+            description="Which months each quarter covers. Best set before you start charging: charges already made keep their quarter."
+            submitLabel="Save quarters"
+            onSubmit={async () => {
+              await put("/api/settings/quarters", { startMonth });
+              await reload();
+              return "Quarters saved.";
+            }}
+          >
+            <fieldset className="mb-4">
+              <legend className="sr-only">Quarters</legend>
+              {QUARTER_CYCLES.map((cycle) => (
+                <label key={cycle.startMonth} className="mb-2 flex items-center gap-3 rounded-md border border-line p-3 has-checked:border-outfield has-checked:bg-paid-bg">
+                  <input
+                    type="radio"
+                    name="quarters"
+                    className="size-5 accent-outfield"
+                    checked={startMonth === cycle.startMonth}
+                    onChange={() => setStartMonth(cycle.startMonth)}
+                  />
+                  {cycle.label}
+                </label>
+              ))}
+            </fieldset>
+          </Card>
+        )}
         {isAdmin && (
           <Card
             title="How subscriptions are worked out"
@@ -281,7 +312,7 @@ export function SettingsPage() {
         )}
         {isAdmin && (
           <Card
-            title={`Quarterly dues for ${quarterLabel(quarter)}`}
+            title={`Quarterly dues for ${quarterName}`}
             description={
               data.subscriptionMode === "ground_share"
                 ? "Shares are recalculated by themselves after every change, and each night. Use this to recalculate now."

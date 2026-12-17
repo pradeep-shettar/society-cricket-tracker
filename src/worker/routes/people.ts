@@ -1,12 +1,12 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { cleanName, istToday, nameKey, normalizeIndianPhone, phoneLast4, quarterLabel, quarterOf, quarterStart } from "../../shared/domain";
+import { cleanName, istToday, nameKey, normalizeIndianPhone, phoneLast4, quarterLabel } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
-import { all, audit, first, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
+import { all, audit, first, getQuarterShift, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
 import { badRequest, conflict, notFound } from "../lib/errors";
 import { body, zDate, zName, zOptionalText, zPaise, zPayerType, zReason, zVersion } from "../lib/validate";
-import { quarterSubscription, refreshSharesAfter } from "../services/dues";
+import { currentQuarter, quarterSubscription, refreshSharesAfter } from "../services/dues";
 import { balanceOf, balancesFor, payerName } from "../services/ledger";
 
 const r = new Hono<AppEnv>();
@@ -55,11 +55,11 @@ r.get("/subscribers", async (c) => {
             (SELECT COUNT(*) FROM app_users u WHERE u.subscriber_id = s.id AND u.status = 'pending') AS login_pending
        FROM subscribers s WHERE s.voided_at IS NULL ORDER BY s.name`,
   );
-  const quarter = quarterOf(istToday());
+  const quarter = await currentQuarter(db);
   const balances = await balancesFor(db, "subscriber", undefined, quarter);
   const admin = isAdmin(user);
   return c.json({
-    quarter: { ...(await quarterSubscription(db, quarter)), label: quarterLabel(quarter), start: quarterStart(quarter) },
+    quarter: await quarterSubscription(db, quarter),
     subscribers: rows.map((s) => ({
       id: s.id,
       name: s.name,
@@ -114,7 +114,7 @@ r.post("/subscribers", async (c) => {
   const id = newId();
   const now = nowIso();
   const today = istToday();
-  const quarter = quarterOf(today);
+  const quarter = await currentQuarter(db);
   const statements = [
     stmt(
       db,
@@ -138,7 +138,7 @@ r.post("/subscribers", async (c) => {
       id,
       quarter,
       amountPaise,
-      quarterStart(quarter),
+      sub.start,
       now,
       user.email,
       now,
@@ -173,7 +173,7 @@ r.post("/subscribers", async (c) => {
         paidPaise,
         today,
         input.paidMode,
-        `${quarterLabel(quarter)} subscription, paid before being added to the app`,
+        `${sub.label} subscription, paid before being added to the app`,
         user.email,
         user.email,
         now,
@@ -615,7 +615,18 @@ r.get("/ledger/:payerType/:payerId", async (c) => {
     payerId,
   );
   const balance = balanceOf(await balancesFor(db, payerType, payerId), payerId);
-  return c.json({ payerType, payerId, name, balance, charges, payments });
+  const shift = await getQuarterShift(db);
+  return c.json({
+    payerType,
+    payerId,
+    name,
+    balance,
+    charges: charges.map((ch) => {
+      const q = (ch as { quarter: string | null }).quarter;
+      return { ...(ch as object), quarterLabel: q ? quarterLabel(q, shift) : null };
+    }),
+    payments,
+  });
 });
 
 export default r;

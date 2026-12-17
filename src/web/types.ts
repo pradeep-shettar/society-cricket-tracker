@@ -91,9 +91,14 @@ export interface Subscriber extends Balance {
   quarterFee: QuarterFee;
 }
 
-/** How a quarter's subscription is worked out. */
+/** How a quarter's subscription is worked out, with the club's quarter dates. */
 export interface QuarterSubscription {
   quarter: string;
+  /** "Dec 2026–Feb 2027" and "Dec–Feb" */
+  label: string;
+  shortLabel: string;
+  start: string;
+  end: string;
   mode: SubscriptionMode;
   /** What each subscriber owes for the quarter (null: fixed mode with no fee set). */
   feePaise: number | null;
@@ -103,10 +108,7 @@ export interface QuarterSubscription {
   subscriberCount: number;
 }
 
-export interface QuarterInfo extends QuarterSubscription {
-  label: string;
-  start: string;
-}
+export type QuarterInfo = QuarterSubscription;
 
 export interface OutsideTeam extends Balance {
   id: string;
@@ -183,6 +185,8 @@ export interface Settings {
   groundFees: GroundFees;
   subscriptionMode: SubscriptionMode;
   subscription: QuarterSubscription;
+  /** Quarters start in this month and every third one after it (1 = Jan/Apr/Jul/Oct). */
+  quarterStartMonth: number;
   upi: { upiId: string; payeeName: string } | null;
   fundOpening: { amountPaise: number; asOfDate: string | null } | null;
   joinCode: string | null;
@@ -198,6 +202,8 @@ export interface LedgerResponse {
     id: string;
     kind: string;
     quarter: string | null;
+    /** "Dec 2026–Feb 2027", by the club's quarter dates */
+    quarterLabel: string | null;
     matchDayId: string | null;
     amountPaise: number;
     chargeDate: string;

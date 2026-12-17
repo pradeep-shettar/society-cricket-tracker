@@ -3,7 +3,7 @@ import { z } from "zod";
 import { istToday, MAX_BULK_SLOTS } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
-import { all, audit, feeInForce, first, getGroundFees, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
+import { all, audit, feeInForce, first, getGroundFees, getQuarterShift, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
 import { badRequest, conflict, notFound } from "../lib/errors";
 import { body, zDate, zId, zOptionalText, zPaise, zReason, zTime, zVersion } from "../lib/validate";
 import {
@@ -79,7 +79,11 @@ export async function listSlots(db: D1Database, limit = 500) {
 
 r.get("/slots", async (c) => {
   requireActive(c);
-  return c.json({ slots: await listSlots(c.env.DB), groundFees: await getGroundFees(c.env.DB) });
+  return c.json({
+    slots: await listSlots(c.env.DB),
+    groundFees: await getGroundFees(c.env.DB),
+    quarterShift: await getQuarterShift(c.env.DB),
+  });
 });
 
 const slotInput = z.object({

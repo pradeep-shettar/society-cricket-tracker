@@ -5,7 +5,6 @@ import {
   istToday,
   paiseToInput,
   parseRupees,
-  quarterLabel,
   UPI_REF_PATTERN,
   type PayerType,
 } from "../../shared/domain";
@@ -367,6 +366,8 @@ export function LedgerDialog({
 }) {
   const { isAdmin } = useSession();
   const { data, error, loading, reload } = useApi<LedgerResponse>(open ? `/api/ledger/${payerType}/${payerId}` : null);
+  // A ₹0 subscription (a quarter with no slots to share) owes nothing; leave it off the statement.
+  const charges = (data?.charges ?? []).filter((ch) => !(ch.kind === "quarter_fee" && ch.amountPaise === 0 && !ch.voidedAt));
   const [voiding, setVoiding] = useState<{ kind: "payment" | "charge"; id: string } | null>(null);
   const [adjusting, setAdjusting] = useState<{ id: string; version: number; amount: string; reason: string } | null>(null);
   const [adjustError, setAdjustError] = useState<string | null>(null);
@@ -391,14 +392,14 @@ export function LedgerDialog({
           </div>
 
           <h3 className="mb-2 text-xl">Owed</h3>
-          {data.charges.length === 0 && <p className="text-muted">Nothing charged yet.</p>}
+          {charges.length === 0 && <p className="text-muted">Nothing charged yet.</p>}
           <ul className="panel mb-6">
-            {data.charges.map((ch) => (
+            {charges.map((ch) => (
               <li key={ch.id} className={`list-row ${ch.voidedAt ? "opacity-60" : ""}`}>
                 <div className="min-w-0 flex-1">
                   <p className={ch.voidedAt ? "line-through" : ""}>
                     {KIND_LABEL[ch.kind] ?? ch.kind}
-                    {ch.quarter ? ` · ${quarterLabel(ch.quarter)}` : ""}
+                    {ch.quarterLabel ? ` · ${ch.quarterLabel}` : ""}
                   </p>
                   <p className="text-sm text-muted">
                     {formatDate(ch.chargeDate)}

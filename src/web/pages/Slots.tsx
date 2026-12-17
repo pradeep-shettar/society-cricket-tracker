@@ -122,12 +122,14 @@ function WeeklySlotsDialog({
   open,
   slots,
   groundFees,
+  quarterShift,
   onClose,
   onSaved,
 }: {
   open: boolean;
   slots: SlotItem[];
   groundFees: GroundFees | null;
+  quarterShift: number;
   onClose: () => void;
   onSaved: (message: string) => void;
 }) {
@@ -148,7 +150,7 @@ function WeeklySlotsDialog({
     const today = istToday();
     setWeekday(usual.weekday);
     setFrom(today);
-    setUntil(endOfNextQuarter(today));
+    setUntil(endOfNextQuarter(today, quarterShift));
     setStartTime(usual.startTime);
     setEndTime(usual.endTime);
     setGround(usual.ground);
@@ -443,7 +445,7 @@ function SlotRow({ s, admin, onEdit, onPay, onCancel, onRemove }: { s: SlotItem;
 
 export function SlotsPage() {
   const { isAdmin } = useSession();
-  const { data, error, loading, reload } = useApi<{ slots: SlotItem[]; groundFees: GroundFees }>("/api/slots");
+  const { data, error, loading, reload } = useApi<{ slots: SlotItem[]; groundFees: GroundFees; quarterShift: number }>("/api/slots");
   const [editing, setEditing] = useState<SlotItem | null | undefined>(undefined);
   const [cancelling, setCancelling] = useState<SlotItem | null>(null);
   const [paying, setPaying] = useState<SlotItem | null>(null);
@@ -501,6 +503,7 @@ export function SlotsPage() {
         open={weekly}
         slots={slots}
         groundFees={data?.groundFees ?? null}
+        quarterShift={data?.quarterShift ?? 0}
         onClose={() => setWeekly(false)}
         onSaved={(message) => {
           setNotice(message);

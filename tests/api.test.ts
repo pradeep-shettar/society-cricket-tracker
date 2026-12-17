@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { istToday, quarterOf } from "../src/shared/domain";
+import { istToday, quarterEnd, quarterLabel, quarterOf, quarterShift, quarterStart } from "../src/shared/domain";
 import { Client, OWNER, setupTestApp, type TestCtx } from "./helpers";
 
 // One club, played through end to end. Tests run in order and share state.
@@ -672,6 +672,21 @@ describe("subscriptions share the quarter's ground cost", () => {
     const { runDailyJob } = await import("../src/worker/services/dues");
     const result = await runDailyJob(ctx.env);
     expect(result).toMatchObject({ updated: 0, created: 0 });
+  });
+
+  it("follows the club's quarters when they start in December", async () => {
+    expect((await owner.put("/api/settings/quarters", { startMonth: 3 })).status).toBe(200);
+    expect((await ravi.put("/api/settings/quarters", { startMonth: 1 })).status).toBe(403);
+    const shift = quarterShift(3);
+    const q = quarterOf(today, shift);
+    const { quarter, subscribers } = await quarterInfo();
+    expect(quarter).toMatchObject({ quarter: q, start: quarterStart(q, shift), end: quarterEnd(q, shift), label: quarterLabel(q, shift) });
+    expect(quarter.feePaise).toBe(expectedShare(quarter.totalPaise, quarter.subscriberCount));
+    const sharing = subscribers.filter((s: { quarterFee: { status: string } }) => s.quarterFee.status !== "not_charged");
+    for (const s of sharing) expect(s.quarterFee.feePaise).toBe(quarter.feePaise);
+    expect((await owner.get("/api/settings")).body.quarterStartMonth).toBe(3);
+    expect((await owner.put("/api/settings/quarters", { startMonth: 1 })).status).toBe(200);
+    expect((await quarterInfo()).quarter.quarter).toBe(quarterOf(today));
   });
 
   it("goes back to a fixed fee when switched off", async () => {

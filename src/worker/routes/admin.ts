@@ -1,13 +1,13 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { cleanName, istToday, quarterOf } from "../../shared/domain";
+import { cleanName, istToday, quarterStart } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin, requireOwner } from "../lib/auth";
-import { all, audit, feeInForce, first, getGroundFees, getSetting, getSubscriptionMode, newId, nowIso, runBatch, setSettingStatement, stmt } from "../lib/db";
+import { all, audit, feeInForce, first, getGroundFees, getQuarterShift, getQuarterStartMonth, getSetting, getSubscriptionMode, newId, nowIso, runBatch, setSettingStatement, stmt } from "../lib/db";
 import { notFound } from "../lib/errors";
 import { randomJoinCode } from "../lib/security";
 import { body, query, zDate, zName, zPaise, zUpiId } from "../lib/validate";
-import { quarterSubscription, refreshSharesAfter } from "../services/dues";
+import { currentQuarter, quarterSubscription, refreshShares, refreshSharesAfter } from "../services/dues";
 import { balanceOf, balancesFor, fundSummary } from "../services/ledger";
 import { listSlots } from "./matches";
 
@@ -107,7 +107,8 @@ r.get("/settings", async (c) => {
     matchFeePaise: await feeInForce(db, "match_fee", today),
     groundFees: await getGroundFees(db),
     subscriptionMode: await getSubscriptionMode(db),
-    subscription: await quarterSubscription(db, quarterOf(today)),
+    subscription: await quarterSubscription(db, await currentQuarter(db)),
+    quarterStartMonth: await getQuarterStartMonth(db),
     upi: upiId && payeeName ? { upiId, payeeName } : null,
     fundOpening:
       openingPaise !== null
@@ -176,6 +177,34 @@ r.put("/settings/subscription-mode", async (c) => {
     audit(c, { action: "settings.subscription_mode", entity: "settings", entityId: "subscription_mode", before: { mode: before }, after: { mode } }),
   ]);
   await refreshSharesAfter(c, [istToday()]);
+  return c.json({ ok: true });
+});
+
+/**
+ * Which months the club's quarters start in. Best set before charging any
+ * subscriptions: charges already made keep their quarter. In shared mode every
+ * quarter with charges is re-split by its new dates.
+ */
+r.put("/settings/quarters", async (c) => {
+  const user = requireAdmin(c);
+  const { startMonth } = await body(c, z.object({ startMonth: z.number().int().min(1).max(3) }));
+  const db = c.env.DB;
+  const before = await getQuarterStartMonth(db);
+  await runBatch(db, [
+    setSettingStatement(db, "quarter_start_month", String(startMonth), user.email),
+    audit(c, { action: "settings.quarters", entity: "settings", entityId: "quarter_start_month", before: { startMonth: before }, after: { startMonth } }),
+  ]);
+  const shift = await getQuarterShift(db);
+  const charged = await all<{ quarter: string }>(
+    db,
+    "SELECT DISTINCT quarter FROM charges WHERE kind = 'quarter_fee' AND voided_at IS NULL AND quarter IS NOT NULL",
+  );
+  await refreshShares(
+    db,
+    [istToday(), ...charged.map((q) => quarterStart(q.quarter, shift))],
+    { id: user.id, email: user.email },
+    c.get("ipHash") ?? null,
+  );
   return c.json({ ok: true });
 });
 

@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import type { GroundFees, SubscriptionMode } from "../../shared/domain";
+import { quarterShift, type GroundFees, type SubscriptionMode } from "../../shared/domain";
 import type { AppEnv } from "../env";
 
 export const nowIso = () => new Date().toISOString();
@@ -117,6 +117,18 @@ export async function getGroundFees(db: D1Database): Promise<GroundFees> {
 export async function getSubscriptionMode(db: D1Database): Promise<SubscriptionMode> {
   const row = await first<{ value: string }>(db, "SELECT value FROM app_settings WHERE key = 'subscription_mode'");
   return row?.value === "ground_share" ? "ground_share" : "fixed";
+}
+
+/** The month the club's quarters start in (1 = Jan/Apr/Jul/Oct, the default). */
+export async function getQuarterStartMonth(db: D1Database): Promise<number> {
+  const row = await first<{ value: string }>(db, "SELECT value FROM app_settings WHERE key = 'quarter_start_month'");
+  const month = row ? Number(row.value) : 1;
+  return month >= 1 && month <= 3 ? month : 1;
+}
+
+/** Months to shift dates so the club's quarters line up with calendar quarters. */
+export async function getQuarterShift(db: D1Database): Promise<number> {
+  return quarterShift(await getQuarterStartMonth(db));
 }
 
 /** Read a key from app_settings. */

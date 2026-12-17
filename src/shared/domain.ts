@@ -231,8 +231,8 @@ export function weeklyDates(from: string, until: string, weekday: number, limit 
 }
 
 /** Last day of the quarter after the one `date` falls in: a natural booking horizon. */
-export function endOfNextQuarter(date: string): string {
-  return addDays(quarterStart(nextQuarter(nextQuarter(quarterOf(date)))), -1);
+export function endOfNextQuarter(date: string, shift = 0): string {
+  return quarterEnd(nextQuarter(quarterOf(date, shift)), shift);
 }
 
 /** "07:00" -> "7:00 AM" */
@@ -245,32 +245,70 @@ export function formatTime(value: string | null | undefined): string {
 }
 
 // ---------------------------------------------------------------------------
-// Quarters: Jan–Mar = Q1, Apr–Jun = Q2, Jul–Sep = Q3, Oct–Dec = Q4
+// Quarters. A club picks which month its quarters start in (Settings): by
+// default Jan–Mar, Apr–Jun, Jul–Sep, Oct–Dec; a club can use Dec–Feb,
+// Mar–May, Jun–Aug, Sep–Nov instead.
+//
+// A quarter's id is "YYYY-Qn": the calendar quarter it lines up with once its
+// dates are moved forward by `shift` months (0, 1 or 2). With quarters
+// starting in December (shift 1), Dec 2026–Feb 2027 is "2027-Q1".
 // ---------------------------------------------------------------------------
 
 export const QUARTER_PATTERN = /^\d{4}-Q[1-4]$/;
 
-export function quarterOf(date: string): string {
-  const year = Number(date.slice(0, 4));
-  const month = Number(date.slice(5, 7));
+/** Months to move dates forward so the club's quarters line up with calendar ones. */
+export function quarterShift(startMonth: number): number {
+  return (((1 - startMonth) % 3) + 3) % 3;
+}
+
+/** The three ways quarters can run, by their first month (1 = Jan/Apr/Jul/Oct). */
+export const QUARTER_CYCLES = [
+  { startMonth: 1, label: "Jan–Mar, Apr–Jun, Jul–Sep, Oct–Dec" },
+  { startMonth: 2, label: "Feb–Apr, May–Jul, Aug–Oct, Nov–Jan" },
+  { startMonth: 3, label: "Mar–May, Jun–Aug, Sep–Nov, Dec–Feb" },
+] as const;
+
+function addMonths(date: string, months: number): string {
+  const d = new Date(`${date.slice(0, 7)}-01T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+
+export function quarterOf(date: string, shift = 0): string {
+  const moved = addMonths(date, shift);
+  const year = Number(moved.slice(0, 4));
+  const month = Number(moved.slice(5, 7));
   return `${year}-Q${Math.floor((month - 1) / 3) + 1}`;
 }
 
-export function quarterStart(quarter: string): string {
+/** First day of the quarter. */
+export function quarterStart(quarter: string, shift = 0): string {
   const year = quarter.slice(0, 4);
   const q = Number(quarter.slice(6));
-  return `${year}-${String((q - 1) * 3 + 1).padStart(2, "0")}-01`;
+  return addMonths(`${year}-${String((q - 1) * 3 + 1).padStart(2, "0")}-01`, -shift);
 }
 
-export function quarterLabel(quarter: string): string {
-  const q = Number(quarter.slice(6));
-  const first = MONTHS[(q - 1) * 3];
-  const last = MONTHS[(q - 1) * 3 + 2];
-  return `${first}–${last} ${quarter.slice(0, 4)}`;
+/** Last day of the quarter. */
+export function quarterEnd(quarter: string, shift = 0): string {
+  return addDays(quarterStart(nextQuarter(quarter), shift), -1);
 }
 
-export function quarterEnd(quarter: string): string {
-  return addDays(quarterStart(nextQuarter(quarter)), -1);
+/** "Jan–Mar 2027", or "Dec 2026–Feb 2027" across a new year. */
+export function quarterLabel(quarter: string, shift = 0): string {
+  const start = quarterStart(quarter, shift);
+  const end = quarterEnd(quarter, shift);
+  const first = MONTHS[Number(start.slice(5, 7)) - 1];
+  const last = MONTHS[Number(end.slice(5, 7)) - 1];
+  return start.slice(0, 4) === end.slice(0, 4)
+    ? `${first}–${last} ${end.slice(0, 4)}`
+    : `${first} ${start.slice(0, 4)}–${last} ${end.slice(0, 4)}`;
+}
+
+/** "Dec–Feb": for tight spaces where the year is clear. */
+export function quarterShortLabel(quarter: string, shift = 0): string {
+  const first = MONTHS[Number(quarterStart(quarter, shift).slice(5, 7)) - 1];
+  const last = MONTHS[Number(quarterEnd(quarter, shift).slice(5, 7)) - 1];
+  return `${first}–${last}`;
 }
 
 export function nextQuarter(quarter: string): string {

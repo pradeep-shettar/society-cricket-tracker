@@ -15,6 +15,8 @@ import {
   quarterEnd,
   quarterFeeStatus,
   quarterLabel,
+  quarterShift,
+  quarterShortLabel,
   quarterOf,
   quarterStart,
   subscriptionShare,
@@ -116,6 +118,32 @@ describe("this quarter's subscription", () => {
   it("knows the quarter's last day", () => {
     expect(quarterEnd("2026-Q4")).toBe("2026-12-31");
     expect(quarterEnd("2028-Q1")).toBe("2028-03-31");
+  });
+});
+
+describe("quarters that start in December", () => {
+  const shift = quarterShift(12);
+  it("puts Dec 2026–Feb 2027 in one quarter", () => {
+    expect(quarterOf("2026-12-17", shift)).toBe("2027-Q1");
+    expect(quarterOf("2027-02-28", shift)).toBe("2027-Q1");
+    expect(quarterOf("2027-03-01", shift)).toBe("2027-Q2");
+    expect(quarterOf("2026-11-30", shift)).toBe("2026-Q4");
+  });
+  it("knows its first and last days, leap years included", () => {
+    expect(quarterStart("2027-Q1", shift)).toBe("2026-12-01");
+    expect(quarterEnd("2027-Q1", shift)).toBe("2027-02-28");
+    expect(quarterEnd("2028-Q1", shift)).toBe("2028-02-29");
+  });
+  it("labels quarters that cross a new year", () => {
+    expect(quarterLabel("2027-Q1", shift)).toBe("Dec 2026–Feb 2027");
+    expect(quarterLabel("2027-Q2", shift)).toBe("Mar–May 2027");
+    expect(quarterShortLabel("2027-Q1", shift)).toBe("Dec–Feb");
+    expect(endOfNextQuarter("2026-12-17", shift)).toBe("2027-05-31");
+  });
+  it("covers all three cycles, calendar quarters by default", () => {
+    expect([quarterShift(1), quarterShift(2), quarterShift(3)]).toEqual([0, 2, 1]);
+    expect(quarterLabel("2027-Q1")).toBe("Jan–Mar 2027");
+    expect(quarterStart("2027-Q1", quarterShift(2))).toBe("2026-11-01"); // Nov–Jan
   });
 });
 
