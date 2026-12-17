@@ -60,7 +60,7 @@ Push this repository to your GitHub account (public or private).
 ### 2. Cloudflare
 
 1. Sign up or sign in at [dash.cloudflare.com](https://dash.cloudflare.com).
-2. Open **Workers & Pages** and choose your `workers.dev` subdomain if asked. The app will live at `https://cricket.<your-subdomain>.workers.dev` (change `"name"` in `wrangler.jsonc` for a different first part).
+2. Open **Workers & Pages** and choose your `workers.dev` subdomain if asked. The app will live at `https://app.<your-subdomain>.workers.dev` (change `"name"` in `wrangler.jsonc` for a different first part).
 3. **Storage & Databases → D1 SQL Database → Create**, name it `cricket-tracker`, and copy its **Database ID**.
 4. **My Profile → API Tokens → Create Token**: start from the *Edit Cloudflare Workers* template, add **Account › D1 › Edit**, limit it to your account, create it and copy the token (it is shown once).
 5. Copy your **Account ID** (shown on the account home page and in Workers & Pages).
@@ -68,8 +68,8 @@ Push this repository to your GitHub account (public or private).
 ### 3. Google sign-in
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create a project.
-2. **Google Auth Platform → Get started**: fill in the app name and support email, choose *External*, and keep only the default `openid`, `email` and `profile` scopes. Then on **Branding** set *Application home page* to `https://cricket.<your-subdomain>.workers.dev` and *Application privacy policy link* to `https://cricket.<your-subdomain>.workers.dev/privacy` (the app ships this page; edit `public/privacy.html` if your club needs different wording). Google won't let you publish without both. Finally, **Audience → Publish app**.
-3. **Clients → Create client → Web application**. Under *Authorized JavaScript origins* add `https://cricket.<your-subdomain>.workers.dev` (and `http://localhost:8787` and `http://localhost:5173` if you will develop locally). No redirect URI is needed.
+2. **Google Auth Platform → Get started**: fill in the app name and support email, choose *External*, and keep only the default `openid`, `email` and `profile` scopes. Then on **Branding** set *Application home page* to `https://app.<your-subdomain>.workers.dev` and *Application privacy policy link* to `https://app.<your-subdomain>.workers.dev/privacy` (the app ships this page; edit `public/privacy.html` if your club needs different wording). Google won't let you publish without both. Finally, **Audience → Publish app**.
+3. **Clients → Create client → Web application**. Under *Authorized JavaScript origins* add `https://app.<your-subdomain>.workers.dev` (and `http://localhost:8787` and `http://localhost:5173` if you will develop locally). No redirect URI is needed.
 4. Copy the **Client ID**. It is public by design.
 
 ### 4. Tell GitHub, then deploy
@@ -110,7 +110,7 @@ npx wrangler secret put IP_HASH_SALT
 2. **More → Settings**: set the quarterly fee and match fee, the club's UPI ID and payee name, the fund's opening balance and anyone's opening dues.
 3. **People → Add subscriber** for each member (names only).
 4. **Settings → Join link**: copy it into the WhatsApp group. Approve requests on the **People** page as they come in.
-5. Make a short link: at [tinyurl.com](https://tinyurl.com) shorten `https://cricket.<your-subdomain>.workers.dev` with a custom alias and pin it in the group description.
+5. Make a short link: at [tinyurl.com](https://tinyurl.com) shorten `https://app.<your-subdomain>.workers.dev` with a custom alias and pin it in the group description.
 6. Before relying on it, pay ₹1 through the QR from GPay, PhonePe and Paytm. If an app refuses a pre-filled amount for a personal UPI ID, the payment screen offers a QR without the amount.
 
 ## Local development

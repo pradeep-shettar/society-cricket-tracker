@@ -1,7 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   // The Worker name becomes part of the address: https://<name>.<your-subdomain>.workers.dev
-  "name": "cricket",
+  "name": "app",
   "main": "./src/worker/index.ts",
   "compatibility_date": "2026-12-01",
   "minify": true,
