@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { AppEnv, Deps } from "./env";
 import { loadUser } from "./lib/auth";
-import { requestDb } from "./lib/db";
+import { dbTiming, requestDb } from "./lib/db";
 import { errorHandler } from "./lib/errors";
 import { ipHasher, sameOriginWrites, securityHeaders } from "./lib/security";
 import adminRoutes from "./routes/admin";
@@ -19,8 +19,22 @@ export function createApp(deps: Deps) {
   app.use("/api/*", async (c, next) => {
     c.set("deps", deps);
     // A per-request database handle that reads the club's settings only once.
-    c.env = { ...c.env, DB: requestDb(c.env.DB) };
-    return next();
+    const db = requestDb(c.env.DB);
+    c.env = { ...c.env, DB: db };
+    const started = Date.now();
+    await next();
+    // Standard Server-Timing header (visible in the browser's dev tools): how
+    // long the Worker waited on the database, and how long it took in total.
+    const t = dbTiming(db);
+    const parts = [
+      ...(t ? [`db;desc="${t.trips} trips, slowest ${t.slowestMs}ms";dur=${t.waitedMs}`] : []),
+      `app;dur=${Date.now() - started}`,
+    ];
+    try {
+      c.res.headers.append("Server-Timing", parts.join(", "));
+    } catch {
+      // Some responses have immutable headers; timing is only a diagnostic.
+    }
   });
   app.use("/api/*", securityHeaders);
   app.use("/api/*", ipHasher);

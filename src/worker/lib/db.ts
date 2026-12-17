@@ -106,7 +106,23 @@ export const SYSTEM_ACTOR: Actor = { id: null, email: "system" };
 
 const REQUEST_DB = Symbol("requestDb");
 const SETTINGS = Symbol("settings");
-type RequestDb = D1Database & { [REQUEST_DB]: D1Database; [SETTINGS]?: Promise<Map<string, string>> };
+const TIMING = Symbol("timing");
+const READ_BATCH = Symbol("readBatch");
+const REAL_STATEMENT = Symbol("realStatement");
+
+/** How long one request spent waiting on D1 (overlapping waits counted once). */
+export interface DbTiming {
+  trips: number;
+  waitedMs: number;
+  slowestMs: number;
+}
+
+type RequestDb = D1Database & {
+  [REQUEST_DB]: D1Database;
+  [SETTINGS]?: Promise<Map<string, string>>;
+  [TIMING]: DbTiming;
+  [READ_BATCH]: (statements: D1PreparedStatement[]) => Promise<D1Result<Record<string, unknown>>[]>;
+};
 
 /**
  * One request's handle on the database: the same binding, plus a memo of the
@@ -114,24 +130,63 @@ type RequestDb = D1Database & { [REQUEST_DB]: D1Database; [SETTINGS]?: Promise<M
  * helper. Each round trip to D1 can cost a few hundred milliseconds when the
  * Worker runs far from the database. Writes go through batches, and any batch
  * forgets the memo so a request never reads a setting it has just changed.
+ * It also times the request's trips to D1, for the Server-Timing header.
  */
 export function requestDb(real: D1Database): D1Database {
+  const timing: DbTiming = { trips: 0, waitedMs: 0, slowestMs: 0 };
+  let busy = 0;
+  let busySince = 0;
+  const timed = async <T>(run: () => Promise<T>): Promise<T> => {
+    timing.trips++;
+    if (busy++ === 0) busySince = Date.now();
+    const started = Date.now();
+    try {
+      return await run();
+    } finally {
+      timing.slowestMs = Math.max(timing.slowestMs, Date.now() - started);
+      if (--busy === 0) timing.waitedMs += Date.now() - busySince;
+    }
+  };
+  const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
+    new Proxy(statement, {
+      get(target, prop) {
+        if (prop === REAL_STATEMENT) return target;
+        if (prop === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
+        if (prop === "first" || prop === "all" || prop === "run" || prop === "raw") {
+          const method = target[prop] as (...args: unknown[]) => Promise<unknown>;
+          return (...args: unknown[]) => timed(() => method.apply(target, args));
+        }
+        const value = (target as unknown as Record<PropertyKey, unknown>)[prop];
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  const unwrap = (statements: D1PreparedStatement[]) =>
+    statements.map((st) => (st as unknown as Record<symbol, D1PreparedStatement>)[REAL_STATEMENT] ?? st);
+
   const db = {
     [REQUEST_DB]: real,
-    prepare: (query: string) => real.prepare(query),
+    [TIMING]: timing,
+    [READ_BATCH]: (statements: D1PreparedStatement[]) =>
+      timed(() => real.batch<Record<string, unknown>>(unwrap(statements))),
+    prepare: (query: string) => wrap(real.prepare(query)),
     batch: async <T = unknown>(statements: D1PreparedStatement[]) => {
       db[SETTINGS] = undefined;
       try {
-        return await real.batch<T>(statements);
+        return await timed(() => real.batch<T>(unwrap(statements)));
       } finally {
         db[SETTINGS] = undefined;
       }
     },
-    exec: (query: string) => real.exec(query),
+    exec: (query: string) => timed(() => real.exec(query)),
     withSession: (constraint?: D1SessionBookmark | D1SessionConstraint) => real.withSession(constraint),
     dump: () => real.dump(),
   } as unknown as RequestDb;
   return db;
+}
+
+/** The request's D1 timing, or null for a plain binding. */
+export function dbTiming(db: D1Database): DbTiming | null {
+  return (db as RequestDb)[TIMING] ?? null;
 }
 
 /** Forget the settings memo after a write that didn't go through a batch. */
@@ -161,8 +216,8 @@ export function allSettings(db: D1Database): Promise<Map<string, string>> {
  */
 export async function readMany(db: D1Database, statements: D1PreparedStatement[]): Promise<Record<string, unknown>[][]> {
   if (statements.length === 0) return [];
-  const target = (db as RequestDb)[REQUEST_DB] ?? db;
-  const results = await target.batch<Record<string, unknown>>(statements);
+  const readBatch = (db as RequestDb)[READ_BATCH];
+  const results = readBatch ? await readBatch(statements) : await db.batch<Record<string, unknown>>(statements);
   return results.map((r) => r.results ?? []);
 }
 

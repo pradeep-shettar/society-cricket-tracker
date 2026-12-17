@@ -44,6 +44,12 @@ describe("security basics", () => {
     expect(res.body.code).toBe("not_registered");
   });
 
+  it("reports database timing in a Server-Timing header", async () => {
+    const res = await ctx.app.request("/api/config", { headers: { "cf-connecting-ip": "10.0.0.9" } }, ctx.env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("server-timing") ?? "").toMatch(/^db;desc="\d+ trips, slowest \d+ms";dur=\d+, app;dur=\d+$/);
+  });
+
   it("sets security headers and a hardened cookie", async () => {
     const res = await ctx.app.request(
       "/api/auth/google",
