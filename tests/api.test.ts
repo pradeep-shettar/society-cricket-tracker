@@ -689,6 +689,28 @@ describe("subscriptions share the quarter's ground cost", () => {
     expect((await quarterInfo()).quarter.quarter).toBe(quarterOf(today));
   });
 
+  it("clears a stale share left in the previous quarter on the nightly run", async () => {
+    const { previousQuarter } = await import("../src/shared/domain");
+    const { runDailyJob } = await import("../src/worker/services/dues");
+    const prev = previousQuarter(quarterOf(today));
+    // What an older version could leave behind: a share in a quarter with nothing booked.
+    const subscriber = { id: (await owner.post("/api/subscribers", { name: "Lata", joinedOn: today })).body.id };
+    await ctx.db
+      .prepare(
+        `INSERT INTO charges (id, payer_type, payer_id, kind, quarter, amount_paise, charge_date, created_at, updated_at)
+         VALUES ('stale-share', 'subscriber', ?, 'quarter_fee', ?, 600000, ?, '2026-12-17', '2026-12-17')`,
+      )
+      .bind(subscriber.id, prev, quarterStart(prev))
+      .run();
+    await runDailyJob(ctx.env);
+    const row = await ctx.db.prepare("SELECT amount_paise FROM charges WHERE id = 'stale-share'").first<{ amount_paise: number }>();
+    const slots = (await owner.get("/api/slots")).body.slots.filter(
+      (s: { slotDate: string; status: string }) => s.slotDate >= quarterStart(prev) && s.slotDate <= quarterEnd(prev) && s.status !== "cancelled",
+    );
+    if (slots.length === 0) expect(row?.amount_paise).toBe(0);
+    else expect(row?.amount_paise).not.toBe(600000);
+  });
+
   it("goes back to a fixed fee when switched off", async () => {
     expect((await owner.put("/api/settings/subscription-mode", { mode: "fixed" })).status).toBe(200);
     expect((await quarterInfo()).quarter.mode).toBe("fixed");

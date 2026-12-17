@@ -311,6 +311,12 @@ export function quarterShortLabel(quarter: string, shift = 0): string {
   return `${first}–${last}`;
 }
 
+export function previousQuarter(quarter: string): string {
+  const year = Number(quarter.slice(0, 4));
+  const q = Number(quarter.slice(6));
+  return q === 1 ? `${year - 1}-Q4` : `${year}-Q${q - 1}`;
+}
+
 export function nextQuarter(quarter: string): string {
   const year = Number(quarter.slice(0, 4));
   const q = Number(quarter.slice(6));

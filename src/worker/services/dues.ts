@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import { istToday, quarterEnd, quarterLabel, quarterOf, quarterShortLabel, quarterStart, subscriptionShare, type SubscriptionMode } from "../../shared/domain";
+import { istToday, previousQuarter, quarterEnd, quarterLabel, quarterOf, quarterShortLabel, quarterStart, subscriptionShare, type SubscriptionMode } from "../../shared/domain";
 import type { AppEnv, Env } from "../env";
 import { all, auditStatement, feeInForce, first, getQuarterShift, getSubscriptionMode, newId, nowIso, runBatch, stmt, SYSTEM_ACTOR, type Actor } from "../lib/db";
 
@@ -269,9 +269,17 @@ export function refreshSharesAfter(c: Context<AppEnv>, dates: (string | null | u
   return refreshShares(c.env.DB, dates, { id: user?.id ?? null, email: user?.email ?? null }, c.get("ipHash") ?? null);
 }
 
-/** Cron entry point: make sure the current quarter's dues exist (and, when shared, are up to date). */
+/**
+ * Cron entry point: make sure the current quarter's dues exist. When shared,
+ * also re-check the previous quarter, so a late correction to it (or a request
+ * served by an older version during a deploy) can't leave stale shares behind.
+ */
 export async function runDailyJob(env: Env) {
   const quarter = await currentQuarter(env.DB);
-  if ((await getSubscriptionMode(env.DB)) === "ground_share") return syncQuarterShares(env.DB, quarter, SYSTEM_ACTOR, null);
+  if ((await getSubscriptionMode(env.DB)) === "ground_share") {
+    const previous = await syncQuarterShares(env.DB, previousQuarter(quarter), SYSTEM_ACTOR, null);
+    const current = await syncQuarterShares(env.DB, quarter, SYSTEM_ACTOR, null);
+    return { ...current, updated: current.updated + previous.updated, created: current.created + previous.created };
+  }
   return raiseQuarterDues(env.DB, quarter, SYSTEM_ACTOR, null);
 }
