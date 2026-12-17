@@ -1,7 +1,7 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { AppEnv, Role, SessionUser, UserStatus } from "../env";
-import { all, first, nowIso, stmt } from "./db";
+import { all, allSettings, first, nowIso, stmt } from "./db";
 import { ApiError } from "./errors";
 import { randomToken, sha256Hex } from "./security";
 
@@ -83,16 +83,23 @@ export function endAllSessionsStatement(db: D1Database, userId: string) {
 export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set("user", null);
   const token = getCookie(c, COOKIE_NAME, "host");
+  // Look up the session and the club's settings side by side: one round trip of waiting, not two.
+  const settings = allSettings(c.env.DB);
   if (token && token.length < 100) {
-    const row = await first<UserRow>(
-      c.env.DB,
-      `SELECT u.id, u.email, u.google_sub, u.google_name, u.subscriber_id, u.role, u.status, u.version
-         FROM sessions s JOIN app_users u ON u.id = s.user_id
-        WHERE s.token_hash = ? AND s.expires_at > ?`,
-      await sha256Hex(token),
-      nowIso(),
-    );
+    const [row] = await Promise.all([
+      first<UserRow>(
+        c.env.DB,
+        `SELECT u.id, u.email, u.google_sub, u.google_name, u.subscriber_id, u.role, u.status, u.version
+           FROM sessions s JOIN app_users u ON u.id = s.user_id
+          WHERE s.token_hash = ? AND s.expires_at > ?`,
+        await sha256Hex(token),
+        nowIso(),
+      ),
+      settings,
+    ]);
     if (row && row.status !== "inactive") c.set("user", toSessionUser(row, ownerEmail(c)));
+  } else {
+    await settings;
   }
   return next();
 };

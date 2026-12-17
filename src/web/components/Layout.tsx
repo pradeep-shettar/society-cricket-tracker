@@ -1,17 +1,31 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { NavLink } from "react-router";
+import { prefetch } from "../api";
 import { useSession } from "../session";
 
 const NAV = [
-  { to: "/", label: "Home", end: true },
-  { to: "/matches", label: "Matches", end: false },
-  { to: "/people", label: "People", end: false },
-  { to: "/slots", label: "Slots", end: false },
-  { to: "/more", label: "More", end: false },
+  { to: "/", label: "Home", end: true, data: "/api/dashboard" },
+  { to: "/matches", label: "Matches", end: false, data: "/api/match-days" },
+  { to: "/people", label: "People", end: false, data: "/api/subscribers" },
+  { to: "/slots", label: "Slots", end: false, data: "/api/slots" },
+  { to: "/more", label: "More", end: false, data: null },
 ];
 
 export function Layout({ children }: { children: ReactNode }) {
-  const { config } = useSession();
+  const { config, user } = useSession();
+  const active = user?.status === "active";
+
+  // Once the first page is up, quietly load the other tabs so switching is instant.
+  useEffect(() => {
+    if (!active) return;
+    const timer = setTimeout(() => {
+      for (const n of NAV) if (n.data) prefetch(n.data);
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [active]);
+  const warm = (path: string | null) => () => {
+    if (active && path) prefetch(path);
+  };
   const navClass = ({ isActive }: { isActive: boolean }) =>
     `flex-1 md:flex-none px-3 py-2 text-center font-display text-lg font-semibold tracking-wide rounded-md ${
       isActive ? "bg-white/15 text-white" : "text-white/75 hover:text-white"
@@ -28,7 +42,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
           <nav aria-label="Main" className="hidden gap-1 md:flex">
             {NAV.map((n) => (
-              <NavLink key={n.to} to={n.to} end={n.end} className={navClass}>
+              <NavLink key={n.to} to={n.to} end={n.end} className={navClass} onPointerEnter={warm(n.data)} onFocus={warm(n.data)}>
                 {n.label}
               </NavLink>
             ))}
@@ -44,7 +58,7 @@ export function Layout({ children }: { children: ReactNode }) {
         style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}
       >
         {NAV.map((n) => (
-          <NavLink key={n.to} to={n.to} end={n.end} className={navClass}>
+          <NavLink key={n.to} to={n.to} end={n.end} className={navClass} onPointerDown={warm(n.data)}>
             {n.label}
           </NavLink>
         ))}

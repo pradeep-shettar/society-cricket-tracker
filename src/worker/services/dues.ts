@@ -172,8 +172,7 @@ export async function quarterSubscription(db: D1Database, quarter: string): Prom
   if (mode === "fixed") {
     return { ...dates, mode, feePaise: await fixedQuarterFee(db, quarter), slotCount: 0, totalPaise: 0, subscriberCount: 0 };
   }
-  const cost = await quarterGroundCost(db, quarter, shift);
-  const people = await quarterParticipants(db, quarter, shift);
+  const [cost, people] = await Promise.all([quarterGroundCost(db, quarter, shift), quarterParticipants(db, quarter, shift)]);
   return {
     ...dates,
     mode,

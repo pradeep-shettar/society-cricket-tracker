@@ -100,14 +100,82 @@ export function audit(c: Context<AppEnv>, entry: AuditEntry) {
 
 export const SYSTEM_ACTOR: Actor = { id: null, email: "system" };
 
+// ---------------------------------------------------------------------------
+// Settings, read once per request
+// ---------------------------------------------------------------------------
+
+const REQUEST_DB = Symbol("requestDb");
+const SETTINGS = Symbol("settings");
+type RequestDb = D1Database & { [REQUEST_DB]: D1Database; [SETTINGS]?: Promise<Map<string, string>> };
+
+/**
+ * One request's handle on the database: the same binding, plus a memo of the
+ * club's settings, so a request reads app_settings once rather than once per
+ * helper. Each round trip to D1 can cost a few hundred milliseconds when the
+ * Worker runs far from the database. Writes go through batches, and any batch
+ * forgets the memo so a request never reads a setting it has just changed.
+ */
+export function requestDb(real: D1Database): D1Database {
+  const db = {
+    [REQUEST_DB]: real,
+    prepare: (query: string) => real.prepare(query),
+    batch: async <T = unknown>(statements: D1PreparedStatement[]) => {
+      db[SETTINGS] = undefined;
+      try {
+        return await real.batch<T>(statements);
+      } finally {
+        db[SETTINGS] = undefined;
+      }
+    },
+    exec: (query: string) => real.exec(query),
+    withSession: (constraint?: D1SessionBookmark | D1SessionConstraint) => real.withSession(constraint),
+    dump: () => real.dump(),
+  } as unknown as RequestDb;
+  return db;
+}
+
+/** Forget the settings memo after a write that didn't go through a batch. */
+export function forgetSettings(db: D1Database) {
+  if ((db as RequestDb)[REQUEST_DB]) (db as RequestDb)[SETTINGS] = undefined;
+}
+
+/** Every app setting, memoised for the request when the db is a request handle. */
+export function allSettings(db: D1Database): Promise<Map<string, string>> {
+  const rdb = db as RequestDb;
+  if (rdb[REQUEST_DB] && rdb[SETTINGS]) return rdb[SETTINGS];
+  const loaded = all<{ key: string; value: string }>(db, "SELECT key, value FROM app_settings").then(
+    (rows) => new Map(rows.map((r) => [r.key, r.value])),
+  );
+  if (rdb[REQUEST_DB]) {
+    rdb[SETTINGS] = loaded;
+    loaded.catch(() => {
+      if (rdb[SETTINGS] === loaded) rdb[SETTINGS] = undefined;
+    });
+  }
+  return loaded;
+}
+
+/**
+ * Run several independent reads in one round trip to D1 and return each one's
+ * rows, in order. Reads don't change settings, so the request's memo is kept.
+ */
+export async function readMany(db: D1Database, statements: D1PreparedStatement[]): Promise<Record<string, unknown>[][]> {
+  if (statements.length === 0) return [];
+  const target = (db as RequestDb)[REQUEST_DB] ?? db;
+  const results = await target.batch<Record<string, unknown>>(statements);
+  return results.map((r) => r.results ?? []);
+}
+
+/** Read a key from app_settings. */
+export async function getSetting(db: D1Database, key: string): Promise<string | null> {
+  return (await allSettings(db)).get(key) ?? null;
+}
+
 /** The two ground fees from Settings (either may be unset). */
 export async function getGroundFees(db: D1Database): Promise<GroundFees> {
-  const rows = await all<{ key: string; value: string }>(
-    db,
-    "SELECT key, value FROM app_settings WHERE key IN ('ground_fee_paise', 'outside_ground_fee_paise')",
-  );
+  const settings = await allSettings(db);
   const get = (key: string) => {
-    const v = rows.find((r) => r.key === key)?.value;
+    const v = settings.get(key);
     return v === undefined || v === "" ? null : Number(v);
   };
   return { perSlotPaise: get("ground_fee_paise"), outsideQuotePaise: get("outside_ground_fee_paise") };
@@ -115,26 +183,19 @@ export async function getGroundFees(db: D1Database): Promise<GroundFees> {
 
 /** How subscriptions are worked out: a fixed fee per quarter, or the quarter's ground cost shared equally. */
 export async function getSubscriptionMode(db: D1Database): Promise<SubscriptionMode> {
-  const row = await first<{ value: string }>(db, "SELECT value FROM app_settings WHERE key = 'subscription_mode'");
-  return row?.value === "ground_share" ? "ground_share" : "fixed";
+  return (await allSettings(db)).get("subscription_mode") === "ground_share" ? "ground_share" : "fixed";
 }
 
 /** The month the club's quarters start in (1 = Jan/Apr/Jul/Oct, the default). */
 export async function getQuarterStartMonth(db: D1Database): Promise<number> {
-  const row = await first<{ value: string }>(db, "SELECT value FROM app_settings WHERE key = 'quarter_start_month'");
-  const month = row ? Number(row.value) : 1;
+  const value = (await allSettings(db)).get("quarter_start_month");
+  const month = value ? Number(value) : 1;
   return month >= 1 && month <= 3 ? month : 1;
 }
 
 /** Months to shift dates so the club's quarters line up with calendar quarters. */
 export async function getQuarterShift(db: D1Database): Promise<number> {
   return quarterShift(await getQuarterStartMonth(db));
-}
-
-/** Read a key from app_settings. */
-export async function getSetting(db: D1Database, key: string): Promise<string | null> {
-  const row = await first<{ value: string }>(db, "SELECT value FROM app_settings WHERE key = ?", key);
-  return row?.value ?? null;
 }
 
 export function setSettingStatement(db: D1Database, key: string, value: string, by: string | null) {

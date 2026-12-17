@@ -38,8 +38,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
-        setConfig(await get<Config>("/api/config"));
-        await refresh();
+        // Ask for both at once rather than one after the other.
+        const [cfg] = await Promise.all([get<Config>("/api/config"), refresh()]);
+        setConfig(cfg);
       } catch {
         setUser(null);
       } finally {

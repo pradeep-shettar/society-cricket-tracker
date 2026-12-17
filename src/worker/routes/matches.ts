@@ -3,7 +3,7 @@ import { z } from "zod";
 import { istToday, MAX_BULK_SLOTS } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
-import { all, audit, feeInForce, first, getGroundFees, getQuarterShift, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
+import { all, audit, feeInForce, first, getGroundFees, getQuarterShift, guardVersion, newId, nowIso, readMany, runBatch, stmt } from "../lib/db";
 import { badRequest, conflict, notFound } from "../lib/errors";
 import { body, zDate, zId, zOptionalText, zPaise, zReason, zTime, zVersion } from "../lib/validate";
 import {
@@ -454,37 +454,41 @@ function compositionStatements(db: D1Database, matchDayId: string, input: MatchI
 r.get("/match-days", async (c) => {
   requireActive(c);
   const db = c.env.DB;
-  const rows = await all<{
-    id: string;
-    status: string;
-    match_fee_paise: number | null;
-    version: number;
-    slot_id: string;
-    slot_date: string;
-    start_time: string;
-    end_time: string | null;
-    ground: string | null;
-    ground_fee_paise: number;
-  }>(
-    db,
-    `SELECT m.id, m.status, m.match_fee_paise, m.version, s.id AS slot_id, s.slot_date, s.start_time, s.end_time,
-            s.ground, s.ground_fee_paise
-       FROM match_days m JOIN slots s ON s.id = m.slot_id
-      WHERE m.voided_at IS NULL
-      ORDER BY s.slot_date DESC, s.start_time DESC`,
-  );
-  const teams = await all<{ match_day_id: string; name: string; outside: number }>(
-    db,
-    `SELECT mt.match_day_id, COALESCE(it.name, ot.name) AS name, mt.outside_team_id IS NOT NULL AS outside
-       FROM match_day_teams mt
-       LEFT JOIN internal_teams it ON it.id = mt.internal_team_id
-       LEFT JOIN outside_teams ot ON ot.id = mt.outside_team_id
-      ORDER BY outside, it.sort_order, ot.name`,
-  );
-  const guestCounts = await all<{ match_day_id: string; n: number }>(
-    db,
-    "SELECT match_day_id, COUNT(*) AS n FROM match_day_guests GROUP BY match_day_id",
-  );
+  // Match days, their teams and guest counts in one round trip.
+  const [rows, teams, guestCounts] = (await readMany(db, [
+    stmt(
+      db,
+      `SELECT m.id, m.status, m.match_fee_paise, m.version, s.id AS slot_id, s.slot_date, s.start_time, s.end_time,
+              s.ground, s.ground_fee_paise
+         FROM match_days m JOIN slots s ON s.id = m.slot_id
+        WHERE m.voided_at IS NULL
+        ORDER BY s.slot_date DESC, s.start_time DESC`,
+    ),
+    stmt(
+      db,
+      `SELECT mt.match_day_id, COALESCE(it.name, ot.name) AS name, mt.outside_team_id IS NOT NULL AS outside
+         FROM match_day_teams mt
+         LEFT JOIN internal_teams it ON it.id = mt.internal_team_id
+         LEFT JOIN outside_teams ot ON ot.id = mt.outside_team_id
+        ORDER BY outside, it.sort_order, ot.name`,
+    ),
+    stmt(db, "SELECT match_day_id, COUNT(*) AS n FROM match_day_guests GROUP BY match_day_id"),
+  ])) as [
+    {
+      id: string;
+      status: string;
+      match_fee_paise: number | null;
+      version: number;
+      slot_id: string;
+      slot_date: string;
+      start_time: string;
+      end_time: string | null;
+      ground: string | null;
+      ground_fee_paise: number;
+    }[],
+    { match_day_id: string; name: string; outside: number }[],
+    { match_day_id: string; n: number }[],
+  ];
   return c.json({
     matchDays: rows.map((m) => ({
       id: m.id,

@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { AppEnv, Deps } from "./env";
 import { loadUser } from "./lib/auth";
+import { requestDb } from "./lib/db";
 import { errorHandler } from "./lib/errors";
 import { ipHasher, sameOriginWrites, securityHeaders } from "./lib/security";
 import adminRoutes from "./routes/admin";
@@ -17,6 +18,8 @@ export function createApp(deps: Deps) {
 
   app.use("/api/*", async (c, next) => {
     c.set("deps", deps);
+    // A per-request database handle that reads the club's settings only once.
+    c.env = { ...c.env, DB: requestDb(c.env.DB) };
     return next();
   });
   app.use("/api/*", securityHeaders);

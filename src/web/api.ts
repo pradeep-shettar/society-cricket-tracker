@@ -23,6 +23,10 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
     res = await fetch(path, init);
   } catch {
     throw new ApiFailure(0, "offline", "Couldn't reach the server. Check your connection and try again.");
+  } finally {
+    // Any write (or sign-in/out) may change what every page shows, so forget
+    // what we've seen and let pages fetch afresh.
+    if (method !== "GET") forgetCachedPages();
   }
   const text = await res.text();
   let data: unknown = null;
@@ -50,18 +54,66 @@ export function errorMessage(e: unknown): string {
 }
 
 /** Load JSON for a screen, with a reload() for after edits. */
+// ---------------------------------------------------------------------------
+// Page data, kept in memory while the app is open
+// ---------------------------------------------------------------------------
+// Going back to a page shows what it showed last time straight away, then
+// refreshes it in the background. Nothing is stored on the device: a reload
+// starts empty, and any write empties it.
+
+const pageCache = new Map<string, unknown>();
+const inFlight = new Map<string, Promise<unknown>>();
+let generation = 0;
+
+function forgetCachedPages() {
+  generation++;
+  pageCache.clear();
+  inFlight.clear();
+}
+
+function fetchPage<T>(path: string): Promise<T> {
+  const pending = inFlight.get(path);
+  if (pending) return pending as Promise<T>;
+  const started = generation;
+  const request = get<T>(path)
+    .then((data) => {
+      // A write since this request began means the answer may be out of date: don't keep it.
+      if (started === generation) pageCache.set(path, data);
+      return data;
+    })
+    .finally(() => {
+      if (inFlight.get(path) === request) inFlight.delete(path);
+    });
+  inFlight.set(path, request);
+  return request;
+}
+
+/** Fetch a page's data in the background so opening it feels instant. */
+export function prefetch(path: string) {
+  if (pageCache.has(path) || inFlight.has(path)) return;
+  fetchPage(path).catch(() => {});
+}
+
 export function useApi<T>(path: string | null) {
-  const [data, setData] = useState<T | null>(null);
+  const cached = () => (path && pageCache.has(path) ? (pageCache.get(path) as T) : null);
+  const [data, setData] = useState<T | null>(cached);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(!!path);
+  const [loading, setLoading] = useState(!!path && !pageCache.has(path));
   const seq = useRef(0);
+  const shownPath = useRef(path);
 
   const load = useCallback(async () => {
     if (!path) return;
     const mine = ++seq.current;
+    if (shownPath.current !== path) {
+      // A different page (or record): show its last-known data, not the previous one's.
+      shownPath.current = path;
+      setData(cached());
+      setError(null);
+    }
     setLoading(true);
     try {
-      const result = await get<T>(path);
+      const result = await fetchPage<T>(path);
       if (mine === seq.current) {
         setData(result);
         setError(null);
@@ -71,6 +123,7 @@ export function useApi<T>(path: string | null) {
     } finally {
       if (mine === seq.current) setLoading(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
 
   useEffect(() => {

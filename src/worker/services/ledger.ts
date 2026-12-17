@@ -1,5 +1,5 @@
 import { balanceSummary, quarterFeeStatus, type BalanceSummary, type PayerType, type QuarterFee } from "../../shared/domain";
-import { all, first, getSetting } from "../lib/db";
+import { all, first, getSetting, readMany, stmt } from "../lib/db";
 
 const ZERO: PayerBalance = { owedPaise: 0, paidPaise: 0, balancePaise: 0, balanceStatus: "none" };
 
@@ -17,26 +17,25 @@ export async function balancesFor(
 ): Promise<Map<string, PayerBalance>> {
   const filter = payerId ? "AND payer_id = ?" : "";
   const params = payerId ? [payerType, payerId] : [payerType];
-  const charges = await all<{
-    payer_id: string;
-    amount_paise: number;
-    charge_date: string;
-    created_at: string;
-    kind: string;
-    quarter: string | null;
-  }>(
-    db,
-    `SELECT payer_id, amount_paise, charge_date, created_at, kind, quarter FROM charges
-      WHERE payer_type = ? AND voided_at IS NULL ${filter}`,
-    ...params,
-  );
-  const payments = await all<{ payer_id: string; paid: number }>(
-    db,
-    `SELECT payer_id, SUM(amount_paise) AS paid FROM payments
-      WHERE payer_type = ? AND voided_at IS NULL AND status = 'confirmed' ${filter}
-      GROUP BY payer_id`,
-    ...params,
-  );
+  // Charges and payments in one round trip.
+  const [charges, payments] = (await readMany(db, [
+    stmt(
+      db,
+      `SELECT payer_id, amount_paise, charge_date, created_at, kind, quarter FROM charges
+        WHERE payer_type = ? AND voided_at IS NULL ${filter}`,
+      ...params,
+    ),
+    stmt(
+      db,
+      `SELECT payer_id, SUM(amount_paise) AS paid FROM payments
+        WHERE payer_type = ? AND voided_at IS NULL AND status = 'confirmed' ${filter}
+        GROUP BY payer_id`,
+      ...params,
+    ),
+  ])) as [
+    { payer_id: string; amount_paise: number; charge_date: string; created_at: string; kind: string; quarter: string | null }[],
+    { payer_id: string; paid: number }[],
+  ];
 
   type Charge = { amountPaise: number; chargeDate: string; createdAt: string; kind: string; quarter: string | null };
   const chargesBy = new Map<string, Charge[]>();
@@ -87,21 +86,22 @@ export interface FundSummary {
 export async function fundSummary(db: D1Database): Promise<FundSummary> {
   const opening = Number((await getSetting(db, "fund_opening_paise")) ?? 0);
   const openingDate = await getSetting(db, "fund_opening_date");
-  const received = await all<{ payer_type: PayerType; total: number }>(
-    db,
-    `SELECT payer_type, SUM(amount_paise) AS total FROM payments
-      WHERE voided_at IS NULL AND status = 'confirmed' GROUP BY payer_type`,
-  );
-  const spent = await all<{ category: "ground" | "balls"; total: number }>(
-    db,
-    "SELECT category, SUM(amount_paise) AS total FROM expenses WHERE voided_at IS NULL GROUP BY category",
-  );
-  const outstanding = await first<{ total: number }>(
-    db,
-    `SELECT COALESCE(SUM(balance), 0) AS total FROM (
-       SELECT payer_type, payer_id, SUM(owed_paise) - SUM(paid_paise) AS balance
-         FROM v_ledger GROUP BY payer_type, payer_id) WHERE balance > 0`,
-  );
+  // Money in, money out and what's still owed, in one round trip.
+  const [received, spent, outstandingRows] = (await readMany(db, [
+    stmt(
+      db,
+      `SELECT payer_type, SUM(amount_paise) AS total FROM payments
+        WHERE voided_at IS NULL AND status = 'confirmed' GROUP BY payer_type`,
+    ),
+    stmt(db, "SELECT category, SUM(amount_paise) AS total FROM expenses WHERE voided_at IS NULL GROUP BY category"),
+    stmt(
+      db,
+      `SELECT COALESCE(SUM(balance), 0) AS total FROM (
+         SELECT payer_type, payer_id, SUM(owed_paise) - SUM(paid_paise) AS balance
+           FROM v_ledger GROUP BY payer_type, payer_id) WHERE balance > 0`,
+    ),
+  ])) as [{ payer_type: PayerType; total: number }[], { category: "ground" | "balls"; total: number }[], { total: number }[]];
+  const outstanding = outstandingRows[0];
   const r = (t: PayerType) => received.find((x) => x.payer_type === t)?.total ?? 0;
   const s = (cat: "ground" | "balls") => spent.find((x) => x.category === cat)?.total ?? 0;
   const fromSubscribersPaise = r("subscriber");

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { cleanName, istToday, quarterStart } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin, requireOwner } from "../lib/auth";
-import { all, audit, feeInForce, first, getGroundFees, getQuarterShift, getQuarterStartMonth, getSetting, getSubscriptionMode, newId, nowIso, runBatch, setSettingStatement, stmt } from "../lib/db";
+import { all, audit, feeInForce, first, forgetSettings, getGroundFees, getQuarterShift, getQuarterStartMonth, getSetting, getSubscriptionMode, newId, nowIso, readMany, runBatch, setSettingStatement, stmt } from "../lib/db";
 import { notFound } from "../lib/errors";
 import { randomJoinCode } from "../lib/security";
 import { body, query, zDate, zName, zPaise, zUpiId } from "../lib/validate";
@@ -20,17 +20,8 @@ const r = new Hono<AppEnv>();
 r.get("/dashboard", async (c) => {
   const user = requireActive(c);
   const db = c.env.DB;
-  const subscribers = await all<{ id: string; name: string; status: "active" | "left" }>(
-    db,
-    "SELECT id, name, status FROM subscribers WHERE voided_at IS NULL ORDER BY name",
-  );
-  const balances = await balancesFor(db, "subscriber");
-  const rows = subscribers
-    .map((s) => ({ id: s.id, name: s.name, status: s.status, isMe: s.id === user.subscriberId, ...balanceOf(balances, s.id) }))
-    .filter((s) => s.status === "active" || s.balancePaise !== 0)
-    .sort((a, b) => b.balancePaise - a.balancePaise || a.name.localeCompare(b.name));
-
-  const expenses = await all<{
+  const admin = isAdmin(user);
+  type ExpenseRow = {
     id: string;
     category: "ground" | "balls";
     amountPaise: number;
@@ -39,37 +30,54 @@ r.get("/dashboard", async (c) => {
     note: string | null;
     slotDate: string | null;
     movedToDate: string | null;
-  }>(
-    db,
-    `SELECT e.id, e.category, e.amount_paise AS amountPaise, e.spent_on AS spentOn, e.ball_count AS ballCount, e.note,
-            s.slot_date AS slotDate, nxt.slot_date AS movedToDate
-       FROM expenses e
-       LEFT JOIN slots s ON s.id = e.slot_id
-       LEFT JOIN slots nxt ON nxt.id = s.replaced_by_slot_id
-      WHERE e.voided_at IS NULL
-      ORDER BY e.spent_on DESC, e.created_at DESC
-      LIMIT 100`,
-  );
-
-  const admin = isAdmin(user);
-  const pending = admin
-    ? await first<{ joins: number; claims: number }>(
+  };
+  // Everything on the home page is independent: one batch of plain reads, run
+  // side by side with balances, the fund and the slots, so the page waits
+  // for the database about once rather than a dozen times.
+  const [[subscribers, expenses, pendingRows], balances, fund, slots] = await Promise.all([
+    readMany(db, [
+      stmt(db, "SELECT id, name, status FROM subscribers WHERE voided_at IS NULL ORDER BY name"),
+      stmt(
         db,
-        `SELECT (SELECT COUNT(*) FROM app_users WHERE status = 'pending') AS joins,
-                (SELECT COUNT(*) FROM payments WHERE status = 'claimed' AND voided_at IS NULL) AS claims`,
-      )
-    : null;
+        `SELECT e.id, e.category, e.amount_paise AS amountPaise, e.spent_on AS spentOn, e.ball_count AS ballCount, e.note,
+                s.slot_date AS slotDate, nxt.slot_date AS movedToDate
+           FROM expenses e
+           LEFT JOIN slots s ON s.id = e.slot_id
+           LEFT JOIN slots nxt ON nxt.id = s.replaced_by_slot_id
+          WHERE e.voided_at IS NULL
+          ORDER BY e.spent_on DESC, e.created_at DESC
+          LIMIT 100`,
+      ),
+      ...(admin
+        ? [
+            stmt(
+              db,
+              `SELECT (SELECT COUNT(*) FROM app_users WHERE status = 'pending') AS joins,
+                      (SELECT COUNT(*) FROM payments WHERE status = 'claimed' AND voided_at IS NULL) AS claims`,
+            ),
+          ]
+        : []),
+    ]) as Promise<[{ id: string; name: string; status: "active" | "left" }[], ExpenseRow[], { joins: number; claims: number }[]?]>,
+    balancesFor(db, "subscriber"),
+    fundSummary(db),
+    listSlots(db, 60),
+  ]);
+  const rows = subscribers
+    .map((s) => ({ id: s.id, name: s.name, status: s.status, isMe: s.id === user.subscriberId, ...balanceOf(balances, s.id) }))
+    .filter((s) => s.status === "active" || s.balancePaise !== 0)
+    .sort((a, b) => b.balancePaise - a.balancePaise || a.name.localeCompare(b.name));
+  const pending = admin ? (pendingRows?.[0] ?? { joins: 0, claims: 0 }) : null;
 
   return c.json({
     today: istToday(),
     me: { subscriberId: user.subscriberId },
     subscribers: rows,
-    fund: await fundSummary(db),
+    fund,
     expenses: {
       ground: expenses.filter((e) => e.category === "ground"),
       balls: expenses.filter((e) => e.category === "balls"),
     },
-    slots: await listSlots(db, 60),
+    slots,
     upiConfigured: !!(await getSetting(db, "upi_id")),
     pending: pending ? { joinRequests: pending.joins, paymentClaims: pending.claims } : null,
   });
@@ -94,20 +102,36 @@ r.get("/settings", async (c) => {
         randomJoinCode(),
         nowIso(),
       ).run();
+      forgetSettings(db);
       joinCode = await getSetting(db, "join_code");
     }
   }
   const upiId = await getSetting(db, "upi_id");
   const payeeName = await getSetting(db, "upi_payee_name");
   const openingPaise = await getSetting(db, "fund_opening_paise");
+  // Settings come from the request's memo; the rest are independent, so wait for them together.
+  const [internalTeams, quarterFeePaise, matchFeePaise, subscription, feeHistory] = await Promise.all([
+    all(db, "SELECT id, name FROM internal_teams ORDER BY sort_order"),
+    feeInForce(db, "quarter_fee", today),
+    feeInForce(db, "match_fee", today),
+    currentQuarter(db).then((quarter) => quarterSubscription(db, quarter)),
+    admin
+      ? all(
+          db,
+          `SELECT kind, amount_paise AS amountPaise, effective_from AS effectiveFrom, created_at AS createdAt,
+                  created_by AS createdBy
+             FROM fee_settings ORDER BY effective_from DESC, created_at DESC`,
+        )
+      : Promise.resolve([]),
+  ]);
   return c.json({
     clubName: (await getSetting(db, "club_name")) ?? "Society Cricket",
-    internalTeams: await all(db, "SELECT id, name FROM internal_teams ORDER BY sort_order"),
-    quarterFeePaise: await feeInForce(db, "quarter_fee", today),
-    matchFeePaise: await feeInForce(db, "match_fee", today),
+    internalTeams,
+    quarterFeePaise,
+    matchFeePaise,
     groundFees: await getGroundFees(db),
     subscriptionMode: await getSubscriptionMode(db),
-    subscription: await quarterSubscription(db, await currentQuarter(db)),
+    subscription,
     quarterStartMonth: await getQuarterStartMonth(db),
     upi: upiId && payeeName ? { upiId, payeeName } : null,
     fundOpening:
@@ -115,14 +139,7 @@ r.get("/settings", async (c) => {
         ? { amountPaise: Number(openingPaise), asOfDate: await getSetting(db, "fund_opening_date") }
         : null,
     joinCode,
-    feeHistory: admin
-      ? await all(
-          db,
-          `SELECT kind, amount_paise AS amountPaise, effective_from AS effectiveFrom, created_at AS createdAt,
-                  created_by AS createdBy
-             FROM fee_settings ORDER BY effective_from DESC, created_at DESC`,
-        )
-      : [],
+    feeHistory,
   });
 });
 

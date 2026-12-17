@@ -48,18 +48,22 @@ interface SubscriberRow {
 r.get("/subscribers", async (c) => {
   const user = requireActive(c);
   const db = c.env.DB;
-  const rows = await all<SubscriberRow>(
-    db,
-    `SELECT s.id, s.name, s.status, s.joined_on, s.version,
-            (SELECT email FROM app_users u WHERE u.subscriber_id = s.id AND u.status = 'active' LIMIT 1) AS login_email,
-            (SELECT COUNT(*) FROM app_users u WHERE u.subscriber_id = s.id AND u.status = 'pending') AS login_pending
-       FROM subscribers s WHERE s.voided_at IS NULL ORDER BY s.name`,
-  );
   const quarter = await currentQuarter(db);
-  const balances = await balancesFor(db, "subscriber", undefined, quarter);
+  // Independent reads, waited for together.
+  const [rows, balances, subscription] = await Promise.all([
+    all<SubscriberRow>(
+      db,
+      `SELECT s.id, s.name, s.status, s.joined_on, s.version,
+              (SELECT email FROM app_users u WHERE u.subscriber_id = s.id AND u.status = 'active' LIMIT 1) AS login_email,
+              (SELECT COUNT(*) FROM app_users u WHERE u.subscriber_id = s.id AND u.status = 'pending') AS login_pending
+         FROM subscribers s WHERE s.voided_at IS NULL ORDER BY s.name`,
+    ),
+    balancesFor(db, "subscriber", undefined, quarter),
+    quarterSubscription(db, quarter),
+  ]);
   const admin = isAdmin(user);
   return c.json({
-    quarter: await quarterSubscription(db, quarter),
+    quarter: subscription,
     subscribers: rows.map((s) => ({
       id: s.id,
       name: s.name,
@@ -292,12 +296,14 @@ interface TeamViewRow {
 r.get("/outside-teams", async (c) => {
   const user = requireActive(c);
   const db = c.env.DB;
-  const rows = await all<TeamViewRow>(
-    db,
-    `SELECT v.*, t.contact_name, t.contact_phone, t.version
-       FROM v_outside_team_balances v JOIN outside_teams t ON t.id = v.team_id ORDER BY v.name`,
-  );
-  const balances = await balancesFor(db, "outside_team");
+  const [rows, balances] = await Promise.all([
+    all<TeamViewRow>(
+      db,
+      `SELECT v.*, t.contact_name, t.contact_phone, t.version
+         FROM v_outside_team_balances v JOIN outside_teams t ON t.id = v.team_id ORDER BY v.name`,
+    ),
+    balancesFor(db, "outside_team"),
+  ]);
   const admin = isAdmin(user);
   return c.json({
     teams: rows.map((t) => ({
@@ -433,13 +439,15 @@ interface PlayerViewRow {
 r.get("/unsubscribed-players", async (c) => {
   const user = requireActive(c);
   const db = c.env.DB;
-  const rows = await all<PlayerViewRow>(
-    db,
-    `SELECT v.*, p.phone, p.name_key, p.version
-       FROM v_unsubscribed_player_balances v JOIN unsubscribed_players p ON p.id = v.player_id
-      ORDER BY v.name`,
-  );
-  const balances = await balancesFor(db, "unsubscribed_player");
+  const [rows, balances] = await Promise.all([
+    all<PlayerViewRow>(
+      db,
+      `SELECT v.*, p.phone, p.name_key, p.version
+         FROM v_unsubscribed_player_balances v JOIN unsubscribed_players p ON p.id = v.player_id
+        ORDER BY v.name`,
+    ),
+    balancesFor(db, "unsubscribed_player"),
+  ]);
   const admin = isAdmin(user);
   const nameCounts = new Map<string, number>();
   for (const p of rows) nameCounts.set(p.name_key, (nameCounts.get(p.name_key) ?? 0) + 1);

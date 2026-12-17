@@ -37,5 +37,10 @@
   //   OWNER_EMAIL   - Gmail address of the owner (full control, grants admin)
   //   IP_HASH_SALT  - random string used to hash IP addresses
 
+  // Run the Worker close to the database rather than close to the visitor.
+  // Each page makes a couple of trips to D1, so this is usually the faster
+  // choice. Free on every plan; Cloudflare decides after watching some traffic.
+  "placement": { "mode": "smart" },
+
   "observability": { "enabled": true }
 }
