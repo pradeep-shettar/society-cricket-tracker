@@ -11,7 +11,7 @@ const NAV = [
 ];
 
 export function Layout({ children }: { children: ReactNode }) {
-  const { config, user } = useSession();
+  const { config } = useSession();
   const navClass = ({ isActive }: { isActive: boolean }) =>
     `flex-1 md:flex-none px-3 py-2 text-center font-display text-lg font-semibold tracking-wide rounded-md ${
       isActive ? "bg-white/15 text-white" : "text-white/75 hover:text-white"
@@ -25,10 +25,6 @@ export function Layout({ children }: { children: ReactNode }) {
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-4 px-4 py-3">
           <div className="min-w-0">
             <p className="truncate font-display text-2xl font-semibold leading-tight">{config?.clubName ?? "Society Cricket"}</p>
-            <p className="truncate text-sm text-white/70">
-              {user?.subscriberName ?? user?.name ?? user?.email}
-              {user?.role === "owner" ? " · owner" : user?.role === "admin" ? " · admin" : ""}
-            </p>
           </div>
           <nav aria-label="Main" className="hidden gap-1 md:flex">
             {NAV.map((n) => (
