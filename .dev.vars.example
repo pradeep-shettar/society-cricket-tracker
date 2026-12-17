@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development (it is git-ignored).
+# In production set these with: npx wrangler secret put <NAME>
+OWNER_EMAIL=you@gmail.com
+IP_HASH_SALT=any-long-random-string

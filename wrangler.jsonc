@@ -1,0 +1,41 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The Worker name becomes part of the address: https://<name>.<your-subdomain>.workers.dev
+  "name": "cricket",
+  "main": "./src/worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "minify": true,
+
+  // The React app is served as static files. Only /api/* runs the Worker,
+  // so page loads cost no Worker requests and no CPU.
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cricket-tracker",
+      // Create it with: npx wrangler d1 create cricket-tracker  (then paste the id here)
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Daily at 18:35 UTC = 00:05 IST. The job raises the current quarter's dues
+  // once (re-running is harmless), so a missed day heals itself.
+  "triggers": { "crons": ["35 18 * * *"] },
+
+  "vars": {
+    // Public value: the OAuth client ID from Google Cloud (type: Web application).
+    "GOOGLE_CLIENT_ID": "REPLACE_WITH_YOUR_CLIENT_ID.apps.googleusercontent.com"
+  },
+  // Secrets (set with `npx wrangler secret put <NAME>`, never committed):
+  //   OWNER_EMAIL   - Gmail address of the owner (full control, grants admin)
+  //   IP_HASH_SALT  - random string used to hash IP addresses
+
+  "observability": { "enabled": true }
+}

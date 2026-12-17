@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --font-sans: "Lexend", system-ui, sans-serif;
+
+  --color-board: #1e3b2f;      /* scoreboard green */
+  --color-board-2: #27493a;
+  --color-outfield: #2f6b45;   /* primary actions */
+  --color-outfield-dark: #245638;
+  --color-pavilion: #eef2ee;   /* page background */
+  --color-ink: #18201b;
+  --color-muted: #5b665f;
+  --color-line: #d9e0da;
+
+  --color-paid: #1e7a3c;
+  --color-paid-bg: #e3f3e7;
+  --color-partial: #a85a00;
+  --color-partial-bg: #fdefd9;
+  --color-unpaid: #b42318;
+  --color-unpaid-bg: #fde7e5;
+  --color-cancelled: #6b7280;
+  --color-cancelled-bg: #eceef0;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-pavilion text-ink font-sans antialiased;
+    font-size: 16px;
+    line-height: 1.5;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-display font-semibold tracking-tight text-ink;
+    line-height: 1.15;
+  }
+  :focus-visible {
+    outline: 3px solid #f2b705;
+    outline-offset: 2px;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}
+
+@layer components {
+  .panel {
+    @apply bg-white border border-line rounded-lg;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-md px-4 min-h-11 font-semibold text-[15px]
+      transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-primary {
+    @apply bg-outfield text-white hover:bg-outfield-dark;
+  }
+  .btn-secondary {
+    @apply bg-white text-ink border border-line hover:bg-pavilion;
+  }
+  .btn-danger {
+    @apply bg-white text-unpaid border border-unpaid/40 hover:bg-unpaid-bg;
+  }
+  .btn-small {
+    @apply min-h-9 px-3 text-sm whitespace-nowrap;
+  }
+  .field-label {
+    @apply block text-sm font-semibold text-ink mb-1;
+  }
+  .input {
+    @apply w-full rounded-md border border-line bg-white px-3 min-h-11 text-base text-ink
+      placeholder:text-muted/70 focus:border-outfield focus:outline-none focus:ring-2 focus:ring-outfield/25;
+  }
+  .list-row {
+    @apply flex items-center gap-3 px-4 py-3 border-t border-line first:border-t-0;
+  }
+}

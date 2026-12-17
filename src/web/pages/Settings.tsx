@@ -1,0 +1,345 @@
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { formatDate, formatINR, istToday, paiseToInput, parseRupees, quarterLabel, quarterOf, type PayerType } from "../../shared/domain";
+import { errorMessage, get, post, put, useApi } from "../api";
+import { ErrorNote, Field, FormError, Loading, Section } from "../components/ui";
+import { useSession } from "../session";
+import type { Settings } from "../types";
+
+/** A small form card with its own busy/error/saved state. */
+function Card({
+  title,
+  description,
+  children,
+  onSubmit,
+  submitLabel,
+}: {
+  title: string;
+  description?: ReactNode;
+  children: ReactNode;
+  onSubmit?: () => Promise<string | void>;
+  submitLabel?: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onSubmit) return;
+    setBusy(true);
+    setError(null);
+    setDone(null);
+    try {
+      setDone((await onSubmit()) || "Saved.");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form onSubmit={submit} className="panel mb-4 p-4">
+      <h3 className="text-xl">{title}</h3>
+      {description && <div className="mb-3 mt-1 text-muted">{description}</div>}
+      <FormError message={error} />
+      {children}
+      {onSubmit && (
+        <div className="flex items-center justify-end gap-3">
+          {done && (
+            <p role="status" className="text-paid">
+              {done}
+            </p>
+          )}
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            {submitLabel ?? "Save"}
+          </button>
+        </div>
+      )}
+    </form>
+  );
+}
+
+function OpeningDues() {
+  const [payerType, setPayerType] = useState<PayerType>("subscriber");
+  const [options, setOptions] = useState<{ id: string; name: string }[]>([]);
+  const [payerId, setPayerId] = useState("");
+  const [amount, setAmount] = useState("");
+  useEffect(() => {
+    const path = payerType === "subscriber" ? "/api/subscribers" : payerType === "outside_team" ? "/api/outside-teams" : "/api/unsubscribed-players";
+    get<{ subscribers?: { id: string; name: string }[]; teams?: { id: string; name: string }[]; players?: { id: string; name: string }[] }>(path)
+      .then((r) => setOptions(r.subscribers ?? r.teams ?? r.players ?? []))
+      .catch(() => setOptions([]));
+    setPayerId("");
+  }, [payerType]);
+  return (
+    <Card
+      title="Opening dues"
+      description="What someone already owed before you started using the app. One entry per person or team."
+      submitLabel="Add opening due"
+      onSubmit={async () => {
+        const amountPaise = parseRupees(amount);
+        if (!payerId) throw new Error("Pick who owes it.");
+        if (!amountPaise) throw new Error("Enter the amount owed.");
+        await post("/api/charges", { payerType, payerId, kind: "opening", amountPaise });
+        setAmount("");
+        return "Added.";
+      }}
+    >
+      <div className="grid gap-x-3 sm:grid-cols-2">
+        <Field label="Who">
+          {(id) => (
+            <select id={id} className="input" value={payerType} onChange={(e) => setPayerType(e.target.value as PayerType)}>
+              <option value="subscriber">Subscriber</option>
+              <option value="outside_team">Outside team</option>
+              <option value="unsubscribed_player">Unsubscribed player</option>
+            </select>
+          )}
+        </Field>
+        <Field label="Name">
+          {(id) => (
+            <select id={id} className="input" value={payerId} onChange={(e) => setPayerId(e.target.value)}>
+              <option value="">Pick a name</option>
+              {options.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </Field>
+      </div>
+      <Field label="Amount owed (₹)">{(id) => <input id={id} className="input num" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />}</Field>
+    </Card>
+  );
+}
+
+export function SettingsPage() {
+  const { isAdmin, isOwner, refresh } = useSession();
+  const { data, error, loading, reload } = useApi<Settings>("/api/settings");
+  const [clubName, setClubName] = useState("");
+  const [teamNames, setTeamNames] = useState<Record<string, string>>({});
+  const [feeKind, setFeeKind] = useState<"quarter_fee" | "match_fee">("quarter_fee");
+  const [feeAmount, setFeeAmount] = useState("");
+  const [feeFrom, setFeeFrom] = useState(istToday());
+  const [upiId, setUpiId] = useState("");
+  const [payeeName, setPayeeName] = useState("");
+  const [opening, setOpening] = useState("");
+  const [openingDate, setOpeningDate] = useState(istToday());
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!data) return;
+    setClubName(data.clubName);
+    setTeamNames(Object.fromEntries(data.internalTeams.map((t) => [t.id, t.name])));
+    setUpiId(data.upi?.upiId ?? "");
+    setPayeeName(data.upi?.payeeName ?? "");
+    setOpening(data.fundOpening ? paiseToInput(data.fundOpening.amountPaise) : "");
+    setOpeningDate(data.fundOpening?.asOfDate ?? istToday());
+  }, [data]);
+
+  if (error) return <ErrorNote message={error} onRetry={reload} />;
+  if (loading && !data) return <Loading />;
+  if (!data) return null;
+
+  const joinLink = data.joinCode ? `${window.location.origin}/join?code=${data.joinCode}` : null;
+  const quarter = quarterOf(istToday());
+
+  return (
+    <div>
+      <h1 className="mb-6 text-4xl">Settings</h1>
+
+      <Section title="Fees">
+        <div className="panel mb-4 grid grid-cols-2 gap-3 p-4">
+          <div>
+            <p className="text-muted">Quarterly fee</p>
+            <p className="font-display text-3xl font-semibold num">{data.quarterFeePaise !== null ? formatINR(data.quarterFeePaise) : "Not set"}</p>
+          </div>
+          <div>
+            <p className="text-muted">Match fee per guest</p>
+            <p className="font-display text-3xl font-semibold num">{data.matchFeePaise !== null ? formatINR(data.matchFeePaise) : "Not set"}</p>
+          </div>
+        </div>
+        {isAdmin && (
+          <Card
+            title="Change a fee"
+            description="A new fee applies from its start date. Charges already raised keep their amount."
+            submitLabel="Save fee"
+            onSubmit={async () => {
+              const amountPaise = parseRupees(feeAmount);
+              if (amountPaise === null) throw new Error("Enter the fee in rupees.");
+              await put("/api/settings/fees", { kind: feeKind, amountPaise, effectiveFrom: feeFrom });
+              setFeeAmount("");
+              await reload();
+            }}
+          >
+            <div className="grid gap-x-3 sm:grid-cols-3">
+              <Field label="Fee">
+                {(id) => (
+                  <select id={id} className="input" value={feeKind} onChange={(e) => setFeeKind(e.target.value as typeof feeKind)}>
+                    <option value="quarter_fee">Quarterly fee</option>
+                    <option value="match_fee">Match fee per guest</option>
+                  </select>
+                )}
+              </Field>
+              <Field label="Amount (₹)">{(id) => <input id={id} className="input num" inputMode="decimal" value={feeAmount} onChange={(e) => setFeeAmount(e.target.value)} />}</Field>
+              <Field label="From">{(id) => <input id={id} type="date" className="input" value={feeFrom} onChange={(e) => setFeeFrom(e.target.value)} />}</Field>
+            </div>
+            {data.feeHistory.length > 0 && (
+              <details className="mb-3">
+                <summary className="cursor-pointer text-muted">Fee history</summary>
+                <ul className="mt-2 text-sm">
+                  {data.feeHistory.map((f, i) => (
+                    <li key={i}>
+                      {f.kind === "quarter_fee" ? "Quarterly fee" : "Match fee"} {formatINR(f.amountPaise)} from {formatDate(f.effectiveFrom)}
+                      {f.createdBy ? `, set by ${f.createdBy}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </Card>
+        )}
+        {isAdmin && (
+          <Card
+            title={`Quarterly dues for ${quarterLabel(quarter)}`}
+            description="Raised automatically just after midnight on the first day of each quarter. Use this if you set the fee late. Running it twice never double-charges."
+            submitLabel="Raise dues now"
+            onSubmit={async () => {
+              const r = await post<{ created: number }>(`/api/quarters/${quarter}/raise-dues`, {});
+              return r.created === 0 ? "Everyone already has this quarter's dues." : `Raised dues for ${r.created} subscriber${r.created > 1 ? "s" : ""}.`;
+            }}
+          >
+            <span />
+          </Card>
+        )}
+      </Section>
+
+      <Section title="UPI payments">
+        {isOwner ? (
+          <Card
+            title="Club UPI ID"
+            description="Every payment QR in the app pays this UPI ID. Only you can change it, and every change is logged."
+            submitLabel="Save UPI ID"
+            onSubmit={async () => {
+              await put("/api/settings/upi", { upiId, payeeName });
+              await reload();
+            }}
+          >
+            <Field label="UPI ID" hint="For example yourclub@yourbank">
+              {(id) => <input id={id} className="input" value={upiId} onChange={(e) => setUpiId(e.target.value.trim())} autoCapitalize="none" />}
+            </Field>
+            <Field label="Name shown to payers" hint="Match the name the UPI app displays, so members can check it.">
+              {(id) => <input id={id} className="input" value={payeeName} onChange={(e) => setPayeeName(e.target.value)} maxLength={60} />}
+            </Field>
+          </Card>
+        ) : (
+          <p className="panel px-4 py-4">
+            {data.upi ? (
+              <>
+                Payments go to <strong>{data.upi.payeeName}</strong> ({data.upi.upiId}).
+              </>
+            ) : (
+              "The owner hasn't set the club's UPI ID yet."
+            )}
+          </p>
+        )}
+      </Section>
+
+      {isAdmin && joinLink && (
+        <Section title="Join link">
+          <div className="panel p-4">
+            <p className="text-muted">Post this once in the WhatsApp group. Members sign in with Google, tap their name, and you approve them on the People page.</p>
+            <p className="mt-3 break-all rounded-md bg-pavilion px-3 py-2 num">{joinLink}</p>
+            <div className="mt-3 flex flex-wrap justify-end gap-2">
+              <button
+                className="btn btn-secondary"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(joinLink);
+                  setCopied(true);
+                  setTimeout(() => setCopied(false), 2000);
+                }}
+              >
+                {copied ? "Copied" : "Copy link"}
+              </button>
+              {isOwner && (
+                <button
+                  className="btn btn-secondary"
+                  onClick={async () => {
+                    await post("/api/settings/join-code", {});
+                    await reload();
+                  }}
+                >
+                  Make a new link
+                </button>
+              )}
+            </div>
+            {isOwner && <p className="mt-2 text-sm text-muted">A new link stops the old one from working. People already signed in stay signed in.</p>}
+          </div>
+        </Section>
+      )}
+
+      {isAdmin && (
+        <Section title="Starting balances">
+          <Card
+            title="Fund on day one"
+            description="Money already in the fund when you started using the app."
+            submitLabel="Save opening balance"
+            onSubmit={async () => {
+              const amountPaise = parseRupees(opening || "0");
+              if (amountPaise === null) throw new Error("Enter the amount in rupees.");
+              await put("/api/settings/fund-opening", { amountPaise, asOfDate: openingDate });
+              await reload();
+            }}
+          >
+            <div className="grid gap-x-3 sm:grid-cols-2">
+              <Field label="Amount (₹)">{(id) => <input id={id} className="input num" inputMode="decimal" value={opening} onChange={(e) => setOpening(e.target.value)} />}</Field>
+              <Field label="As of">{(id) => <input id={id} type="date" className="input" value={openingDate} onChange={(e) => setOpeningDate(e.target.value)} />}</Field>
+            </div>
+          </Card>
+          <OpeningDues />
+        </Section>
+      )}
+
+      <Section title="Club">
+        {isOwner ? (
+          <Card
+            title="Club name"
+            submitLabel="Save name"
+            onSubmit={async () => {
+              await put("/api/settings/club", { clubName });
+              await refresh();
+              await reload();
+              window.location.reload();
+            }}
+          >
+            <Field label="Name">{(id) => <input id={id} className="input" value={clubName} onChange={(e) => setClubName(e.target.value)} maxLength={60} />}</Field>
+          </Card>
+        ) : (
+          <p className="panel px-4 py-4">{data.clubName}</p>
+        )}
+        {isAdmin ? (
+          <Card
+            title="Our team names"
+            submitLabel="Save team names"
+            onSubmit={async () => {
+              for (const t of data.internalTeams) {
+                const name = teamNames[t.id]?.trim();
+                if (name && name !== t.name) await put(`/api/settings/internal-teams/${t.id}`, { name });
+              }
+              await reload();
+            }}
+          >
+            {data.internalTeams.map((t) => (
+              <Field key={t.id} label={`Team ${data.internalTeams.indexOf(t) + 1}`}>
+                {(id) => (
+                  <input id={id} className="input" value={teamNames[t.id] ?? ""} onChange={(e) => setTeamNames((n) => ({ ...n, [t.id]: e.target.value }))} maxLength={60} />
+                )}
+              </Field>
+            ))}
+          </Card>
+        ) : (
+          <p className="panel mt-4 px-4 py-4">Our teams: {data.internalTeams.map((t) => t.name).join(" and ")}</p>
+        )}
+      </Section>
+    </div>
+  );
+}

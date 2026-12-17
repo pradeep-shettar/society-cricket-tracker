@@ -1,0 +1,109 @@
+import { describe, expect, it } from "vitest";
+import {
+  balanceSummary,
+  buildUpiUri,
+  formatDate,
+  formatINR,
+  groundShare,
+  istToday,
+  nameKey,
+  normalizeIndianPhone,
+  parseRupees,
+  quarterLabel,
+  quarterOf,
+  quarterStart,
+  upiNote,
+} from "../src/shared/domain";
+
+describe("ground fee split", () => {
+  it("splits ₹3,000 across three teams as ₹1,000 each (plan example)", () => {
+    expect(groundShare(300_000, 3)).toBe(100_000);
+  });
+  it("rounds an uneven split to the nearest rupee", () => {
+    expect(groundShare(250_000, 3)).toBe(83_300); // ₹833.33 -> ₹833
+    expect(groundShare(200_000, 3)).toBe(66_700); // ₹666.67 -> ₹667
+  });
+  it("rejects zero teams", () => {
+    expect(() => groundShare(100_000, 0)).toThrow();
+  });
+});
+
+describe("balance colours (oldest charge paid first)", () => {
+  const q4 = { amountPaise: 150_000, chargeDate: "2026-10-01" };
+  const q1 = { amountPaise: 150_000, chargeDate: "2027-01-01" };
+
+  it("green when nothing is owed", () => {
+    expect(balanceSummary([], 0).balanceStatus).toBe("paid");
+    expect(balanceSummary([q4], 150_000).balanceStatus).toBe("paid");
+  });
+  it("green with an advance", () => {
+    const s = balanceSummary([q4], 200_000);
+    expect(s.balanceStatus).toBe("paid");
+    expect(s.balancePaise).toBe(-50_000);
+  });
+  it("red when nothing of what is due has been paid", () => {
+    expect(balanceSummary([q4], 0).balanceStatus).toBe("unpaid");
+  });
+  it("red when last quarter is cleared but this one is untouched", () => {
+    expect(balanceSummary([q4, q1], 150_000).balanceStatus).toBe("unpaid");
+  });
+  it("orange when the oldest unpaid charge is partly paid", () => {
+    expect(balanceSummary([q4, q1], 200_000).balanceStatus).toBe("partial");
+    expect(balanceSummary([q4], 50_000).balanceStatus).toBe("partial");
+  });
+});
+
+describe("names and phones", () => {
+  it("treats case and spacing as the same name", () => {
+    expect(nameKey("  Ravi   Kumar ")).toBe(nameKey("ravi kumar"));
+  });
+  it("normalises Indian mobile numbers", () => {
+    expect(normalizeIndianPhone("+91 90000 00001")).toBe("9000000001");
+    expect(normalizeIndianPhone("090000-00001")).toBe("9000000001");
+    expect(normalizeIndianPhone("12345")).toBeNull();
+    expect(normalizeIndianPhone("5845012345")).toBeNull();
+  });
+});
+
+describe("money", () => {
+  it("formats with Indian grouping", () => {
+    expect(formatINR(10_000_000)).toBe("₹1,00,000");
+    expect(formatINR(123_450)).toBe("₹1,234.50");
+  });
+  it("parses typed rupees", () => {
+    expect(parseRupees("1,500")).toBe(150_000);
+    expect(parseRupees("₹ 99.5")).toBe(9_950);
+    expect(parseRupees("abc")).toBeNull();
+    expect(parseRupees("100000.01")).toBeNull();
+  });
+});
+
+describe("dates and quarters", () => {
+  it("works out the quarter", () => {
+    expect(quarterOf("2026-12-16")).toBe("2026-Q4");
+    expect(quarterOf("2027-01-01")).toBe("2027-Q1");
+    expect(quarterStart("2027-Q2")).toBe("2027-04-01");
+    expect(quarterLabel("2027-Q1")).toBe("Jan–Mar 2027");
+  });
+  it("uses IST for today", () => {
+    // 2026-12-31 20:00 UTC is already 1 Jan in India.
+    expect(istToday(Date.UTC(2026, 11, 31, 20, 0))).toBe("2027-01-01");
+  });
+  it("formats dates without time-zone drift", () => {
+    expect(formatDate("2026-12-20")).toBe("Sun 20 Dec 2026");
+  });
+});
+
+describe("UPI links", () => {
+  it("builds an NPCI deep link with amount", () => {
+    const uri = buildUpiUri({ upiId: "club@example", payeeName: "Cricket Club", amountPaise: 150_000, note: "Cricket 2026-Q4 Ravi" });
+    expect(uri).toBe("upi://pay?pa=club@example&pn=Cricket%20Club&am=1500.00&cu=INR&tn=Cricket%202026-Q4%20Ravi");
+  });
+  it("omits the amount when there is none", () => {
+    expect(buildUpiUri({ upiId: "club@example", payeeName: "Club" })).toBe("upi://pay?pa=club@example&pn=Club&cu=INR");
+  });
+  it("keeps notes plain and short", () => {
+    expect(upiNote("Dues <script> & more ".repeat(5)).length).toBeLessThanOrEqual(40);
+    expect(upiNote("a&b")).toBe("ab");
+  });
+});

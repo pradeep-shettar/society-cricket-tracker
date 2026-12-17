@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.wrangler/
+.cloudflare/
+
+# Local secrets: never commit
+.dev.vars
+.env
+.env.*
+!.dev.vars.example
+
+# Backups and exports contain member data
+*.sql.age
+backup*.sql
+export*.sql
+
+*.log
+.DS_Store
+coverage/

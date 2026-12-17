@@ -1,0 +1,55 @@
+name: Weekly encrypted backup
+
+# Every Monday 02:00 IST: export the D1 database, encrypt it with your
+# age public key, and keep it as a workflow artifact for 90 days.
+# Only someone holding the matching private key can read it.
+on:
+  schedule:
+    - cron: "30 20 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BACKUP_AGE_PUBLIC_KEY: ${{ secrets.BACKUP_AGE_PUBLIC_KEY }}
+      D1_DATABASE_ID: ${{ vars.D1_DATABASE_ID }}
+      WRANGLER_SEND_METRICS: "false"
+      WRANGLER_HIDE_BANNER: "true"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Check the encryption key is set
+        run: |
+          if [ -z "$BACKUP_AGE_PUBLIC_KEY" ]; then
+            echo "::error::Set the BACKUP_AGE_PUBLIC_KEY secret (see README, Backups)."
+            exit 1
+          fi
+      - name: Point the config at your database
+        if: env.D1_DATABASE_ID != ''
+        run: sed -i "s/REPLACE_WITH_YOUR_D1_DATABASE_ID/${D1_DATABASE_ID}/" wrangler.jsonc
+      - name: Install age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
+      - name: Export and encrypt
+        run: |
+          stamp=$(date -u +%Y-%m-%d)
+          npx wrangler d1 export cricket-tracker --remote --output "/tmp/backup-$stamp.sql"
+          age -r "$BACKUP_AGE_PUBLIC_KEY" -o "backup-$stamp.sql.age" "/tmp/backup-$stamp.sql"
+          rm -f "/tmp/backup-$stamp.sql"
+          echo "STAMP=$stamp" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: d1-backup-${{ env.STAMP }}
+          path: backup-*.sql.age
+          retention-days: 90
+          if-no-files-found: error

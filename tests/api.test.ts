@@ -1,0 +1,487 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Client, OWNER, setupTestApp, type TestCtx } from "./helpers";
+
+// One club, played through end to end. Tests run in order and share state.
+let ctx: TestCtx;
+let owner: Client;
+let ravi: Client;
+const ids: Record<string, string> = {};
+
+beforeAll(async () => {
+  ctx = await setupTestApp();
+  owner = new Client(ctx, "10.0.0.1");
+  ravi = new Client(ctx, "10.0.0.2");
+});
+
+afterAll(async () => {
+  await ctx?.proxy.dispose();
+});
+
+describe("security basics", () => {
+  it("needs a session for API data", async () => {
+    const c = new Client(ctx);
+    expect((await c.get("/api/me")).status).toBe(401);
+    expect((await c.get("/api/dashboard")).status).toBe(401);
+  });
+
+  it("blocks writes without this site's Origin", async () => {
+    const c = new Client(ctx);
+    const res = await c.req("POST", "/api/auth/google", { credential: `test:${OWNER}:Owner` }, { origin: "https://evil.example" });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("bad_origin");
+  });
+
+  it("only accepts JSON writes", async () => {
+    const c = new Client(ctx);
+    const res = await c.req("POST", "/api/auth/logout", {}, { "content-type": "text/plain" });
+    expect(res.status).toBe(415);
+  });
+
+  it("refuses an unknown Google account without the join code", async () => {
+    const res = await new Client(ctx).signIn("stranger@example.com");
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("not_registered");
+  });
+
+  it("sets security headers and a hardened cookie", async () => {
+    const res = await ctx.app.request(
+      "/api/auth/google",
+      {
+        method: "POST",
+        headers: { origin: "http://localhost", "content-type": "application/json", "cf-connecting-ip": "10.0.0.9" },
+        body: JSON.stringify({ credential: `test:${OWNER}:Owner Person` }),
+      },
+      ctx.env,
+    );
+    expect(res.status).toBe(200);
+    const cookie = res.headers.get("set-cookie") ?? "";
+    expect(cookie).toContain("__Host-session=");
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("Secure");
+    expect(cookie).toContain("SameSite=Strict");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("x-frame-options")).toBe("DENY");
+  });
+});
+
+describe("owner set-up", () => {
+  it("signs the owner in with full rights", async () => {
+    const res = await owner.signIn(OWNER, "Owner Person");
+    expect(res.status).toBe(200);
+    expect(res.body.user.role).toBe("owner");
+    expect(res.body.user.status).toBe("active");
+  });
+
+  it("creates a join code on first visit to settings", async () => {
+    const res = await owner.get("/api/settings");
+    expect(res.status).toBe(200);
+    expect(res.body.joinCode).toMatch(/^[a-z0-9]{10}$/);
+    ids.joinCode = res.body.joinCode;
+  });
+
+  it("sets the quarterly and match fees", async () => {
+    expect((await owner.put("/api/settings/fees", { kind: "quarter_fee", amountPaise: 150_000, effectiveFrom: "2026-01-01" })).status).toBe(200);
+    expect((await owner.put("/api/settings/fees", { kind: "match_fee", amountPaise: 20_000, effectiveFrom: "2026-01-01" })).status).toBe(200);
+    const s = await owner.get("/api/settings");
+    expect(s.body.quarterFeePaise).toBe(150_000);
+    expect(s.body.matchFeePaise).toBe(20_000);
+  });
+
+  it("adds subscribers and refuses a duplicate name", async () => {
+    for (const [key, name, joinedOn] of [
+      ["ravi", "Ravi Kumar", "2026-01-01"],
+      ["asha", "Asha Rao", "2026-01-01"],
+      ["kiran", "Kiran", "2026-11-20"],
+    ] as const) {
+      const res = await owner.post("/api/subscribers", { name, joinedOn });
+      expect(res.status).toBe(201);
+      ids[key] = res.body.id;
+    }
+    const dup = await owner.post("/api/subscribers", { name: "  ravi   kumar ", joinedOn: "2026-01-01" });
+    expect(dup.status).toBe(409);
+    expect(dup.body.code).toBe("duplicate_name");
+  });
+});
+
+describe("members join with one link", () => {
+  it("lets a new Google account in with the join code, then pick a name", async () => {
+    const res = await ravi.signIn("ravi@example.com", "Ravi K", ids.joinCode);
+    expect(res.status).toBe(200);
+    expect(res.body.user.status).toBe("unlinked");
+    const names = await ravi.get("/api/join/names");
+    expect(names.body.names.map((n: { name: string }) => n.name)).toContain("Ravi Kumar");
+    const join = await ravi.post("/api/join", { subscriberId: ids.ravi });
+    expect(join.body.status).toBe("pending");
+  });
+
+  it("keeps a pending member out of club data", async () => {
+    const res = await ravi.get("/api/dashboard");
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe("not_approved");
+  });
+
+  it("refuses a wrong join code", async () => {
+    const res = await new Client(ctx).signIn("other@example.com", "Other", "wrongcode1");
+    expect(res.status).toBe(403);
+  });
+
+  it("lets an admin approve the request", async () => {
+    const list = await owner.get("/api/join-requests");
+    expect(list.body.requests).toHaveLength(1);
+    const req = list.body.requests[0];
+    expect(req.subscriberName).toBe("Ravi Kumar");
+    expect((await owner.post(`/api/join-requests/${req.id}/approve`, { version: req.version })).status).toBe(200);
+    const me = await ravi.get("/api/me");
+    expect(me.body.user.status).toBe("active");
+    expect(me.body.user.subscriberName).toBe("Ravi Kumar");
+    expect((await ravi.get("/api/dashboard")).status).toBe(200);
+  });
+
+  it("no longer offers a claimed name", async () => {
+    const names = await ravi.get("/api/join/names");
+    expect(names.body.names.map((n: { id: string }) => n.id)).not.toContain(ids.ravi);
+  });
+
+  it("keeps viewers read-only", async () => {
+    const res = await ravi.post("/api/subscribers", { name: "Hacker", joinedOn: "2026-01-01" });
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("quarterly dues", () => {
+  it("raises dues for subscribers active at the quarter start only", async () => {
+    const res = await owner.post("/api/quarters/2026-Q4/raise-dues", {});
+    expect(res.status).toBe(200);
+    expect(res.body.created).toBe(2); // Ravi and Asha; Kiran joined mid-quarter
+    expect((await owner.post("/api/quarters/2026-Q4/raise-dues", {})).body.created).toBe(0);
+  });
+
+  it("lets an admin set a mid-quarter joiner's amount, once", async () => {
+    const charge = { payerType: "subscriber", payerId: ids.kiran, kind: "quarter_fee", quarter: "2026-Q4", amountPaise: 50_000 };
+    expect((await owner.post("/api/charges", charge)).status).toBe(201);
+    const dup = await owner.post("/api/charges", charge);
+    expect(dup.status).toBe(409);
+  });
+
+  it("never re-raises a voided quarter charge", async () => {
+    const ledger = await owner.get(`/api/ledger/subscriber/${ids.kiran}`);
+    const charge = ledger.body.charges[0];
+    expect((await owner.del(`/api/charges/${charge.id}`, { reason: "waived for first quarter" })).status).toBe(200);
+    expect((await owner.post("/api/quarters/2026-Q4/raise-dues", {})).body.created).toBe(0);
+  });
+
+  it("refuses future quarters", async () => {
+    expect((await owner.post("/api/quarters/2099-Q1/raise-dues", {})).status).toBe(400);
+  });
+});
+
+describe("guests and outside teams", () => {
+  it("adds an outside team", async () => {
+    const res = await owner.post("/api/outside-teams", { name: "Riverside XI", contactName: "Manju", contactPhone: "90000 00001" });
+    expect(res.status).toBe(201);
+    ids.riverside = res.body.id;
+  });
+
+  it("needs phones only when two players share a name", async () => {
+    const first = await owner.post("/api/unsubscribed-players", { name: "Suresh" });
+    expect(first.status).toBe(201);
+    ids.suresh1 = first.body.id;
+
+    const clash = await owner.post("/api/unsubscribed-players", { name: "suresh", phone: "9000000002" });
+    expect(clash.status).toBe(409);
+    expect(clash.body.code).toBe("name_clash");
+    expect(clash.body.details.existing[0].hasPhone).toBe(false);
+
+    const players = await owner.get("/api/unsubscribed-players");
+    const s1 = players.body.players.find((p: { id: string }) => p.id === ids.suresh1);
+    expect((await owner.put(`/api/unsubscribed-players/${ids.suresh1}`, { name: "Suresh", phone: "9000000003", version: s1.version })).status).toBe(200);
+
+    const second = await owner.post("/api/unsubscribed-players", { name: "Suresh", phone: "9000000002" });
+    expect(second.status).toBe(201);
+    ids.suresh2 = second.body.id;
+
+    const reused = await owner.post("/api/unsubscribed-players", { name: "Someone", phone: "9000000002" });
+    expect(reused.status).toBe(409);
+    expect(reused.body.code).toBe("duplicate_phone");
+
+    for (const [key, name] of [["vinay", "Vinay"], ["manoj", "Manoj"]] as const) {
+      ids[key] = (await owner.post("/api/unsubscribed-players", { name })).body.id;
+    }
+  });
+
+  it("hides phone numbers from viewers", async () => {
+    const res = await ravi.get("/api/unsubscribed-players");
+    expect(res.body.players.every((p: { phone: unknown }) => p.phone === null)).toBe(true);
+  });
+});
+
+describe("a match day: ₹3,000 slot, two club teams + one outside team, four guests", () => {
+  it("books the slot and records the ground payment", async () => {
+    const slot = await owner.post("/api/slots", { slotDate: "2026-12-13", startTime: "07:00", endTime: "10:00", ground: "City ground", groundFeePaise: 300_000 });
+    expect(slot.status).toBe(201);
+    ids.slot = slot.body.id;
+    const exp = await owner.post("/api/expenses", { category: "ground", amountPaise: 300_000, spentOn: "2026-12-10", slotId: ids.slot });
+    expect(exp.status).toBe(201);
+  });
+
+  it("creates the match day", async () => {
+    const res = await owner.post("/api/match-days", {
+      slotId: ids.slot,
+      internalTeamIds: ["brigadiers", "mavericks"],
+      outsideTeamIds: [ids.riverside],
+      guests: [
+        { playerId: ids.suresh1, internalTeamId: "brigadiers" },
+        { playerId: ids.manoj, internalTeamId: "brigadiers" },
+        { playerId: ids.suresh2, internalTeamId: "mavericks" },
+        { playerId: ids.vinay, internalTeamId: "mavericks" },
+      ],
+    });
+    expect(res.status).toBe(201);
+    ids.match = res.body.id;
+  });
+
+  it("rejects a guest playing for a team that isn't in the match", async () => {
+    const slot = await owner.post("/api/slots", { slotDate: "2026-12-06", startTime: "07:00", groundFeePaise: 200_000 });
+    const res = await owner.post("/api/match-days", {
+      slotId: slot.body.id,
+      internalTeamIds: ["brigadiers"],
+      outsideTeamIds: [ids.riverside],
+      guests: [{ playerId: ids.vinay, internalTeamId: "mavericks" }],
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("marks it played: ₹1,000 share for the outside team, ₹200 per guest", async () => {
+    const detail = await owner.get(`/api/match-days/${ids.match}`);
+    const res = await owner.post(`/api/match-days/${ids.match}/played`, { version: detail.body.version });
+    expect(res.status).toBe(200);
+    expect(res.body.sharePaise).toBe(100_000);
+    expect(res.body.matchFeePaise).toBe(20_000);
+
+    const after = await owner.get(`/api/match-days/${ids.match}`);
+    const byPayer = Object.fromEntries(after.body.charges.map((c: { payerId: string; amountPaise: number }) => [c.payerId, c.amountPaise]));
+    expect(byPayer[ids.riverside]).toBe(100_000);
+    expect(byPayer[ids.suresh1]).toBe(20_000);
+    expect(byPayer[ids.vinay]).toBe(20_000);
+    expect(after.body.charges).toHaveLength(5);
+  });
+
+  it("refuses to mark it played twice, and refuses stale edits", async () => {
+    expect((await owner.post(`/api/match-days/${ids.match}/played`, { version: 2 })).status).toBe(409);
+    const stale = await owner.put(`/api/match-days/${ids.match}`, {
+      slotId: ids.slot,
+      internalTeamIds: ["brigadiers", "mavericks"],
+      outsideTeamIds: [ids.riverside],
+      guests: [],
+      version: 1,
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.body.code).toBe("stale");
+  });
+
+  it("shows played-on dates and what each owes", async () => {
+    const teams = await owner.get("/api/outside-teams");
+    const riverside = teams.body.teams.find((t: { id: string }) => t.id === ids.riverside);
+    expect(riverside.playedOnDates).toEqual(["2026-12-13"]);
+    expect(riverside.balancePaise).toBe(100_000);
+    expect(riverside.balanceStatus).toBe("unpaid");
+  });
+
+  it("recalculates when a played match is corrected", async () => {
+    const detail = await owner.get(`/api/match-days/${ids.match}`);
+    const res = await owner.put(`/api/match-days/${ids.match}`, {
+      slotId: ids.slot,
+      internalTeamIds: ["brigadiers", "mavericks"],
+      outsideTeamIds: [ids.riverside],
+      guests: [
+        { playerId: ids.suresh1, internalTeamId: "brigadiers" },
+        { playerId: ids.manoj, internalTeamId: "brigadiers" },
+        { playerId: ids.suresh2, internalTeamId: "mavericks" },
+      ],
+      version: detail.body.version,
+    });
+    expect(res.status).toBe(200);
+    const vinay = await owner.get(`/api/ledger/unsubscribed_player/${ids.vinay}`);
+    expect(vinay.body.balance.balancePaise).toBe(0);
+
+    // The ground raises the fee to ₹3,300: the outside team's share follows.
+    const slots = await owner.get("/api/slots");
+    const slot = slots.body.slots.find((s: { id: string }) => s.id === ids.slot);
+    const upd = await owner.put(`/api/slots/${ids.slot}`, {
+      slotDate: slot.slotDate, startTime: slot.startTime, endTime: slot.endTime, ground: slot.ground,
+      groundFeePaise: 330_000, notes: null, version: slot.version,
+    });
+    expect(upd.status).toBe(200);
+    const riverside = await owner.get(`/api/ledger/outside_team/${ids.riverside}`);
+    expect(riverside.body.balance.balancePaise).toBe(110_000);
+  });
+});
+
+describe("payments, colours and the fund", () => {
+  it("shows Ravi red with ₹1,500 due", async () => {
+    const dash = await ravi.get("/api/dashboard");
+    const row = dash.body.subscribers.find((s: { id: string }) => s.id === ids.ravi);
+    expect(row.balancePaise).toBe(150_000);
+    expect(row.balanceStatus).toBe("unpaid");
+    expect(row.isMe).toBe(true);
+  });
+
+  it("needs the club's UPI ID before showing a QR", async () => {
+    const res = await ravi.get(`/api/pay/subscriber/${ids.ravi}`);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe("upi_not_configured");
+  });
+
+  it("lets only the owner set the UPI ID", async () => {
+    expect((await ravi.put("/api/settings/upi", { upiId: "thief@example", payeeName: "Thief" })).status).toBe(403);
+    expect((await owner.put("/api/settings/upi", { upiId: "cricketclub@example", payeeName: "Society Cricket Fund" })).status).toBe(200);
+  });
+
+  it("gives a member their own QR with the amount due, and nobody else's", async () => {
+    const mine = await ravi.get(`/api/pay/subscriber/${ids.ravi}`);
+    expect(mine.status).toBe(200);
+    expect(mine.body.amountPaise).toBe(150_000);
+    expect(mine.body.uri).toContain("pa=cricketclub@example");
+    expect(mine.body.uri).toContain("am=1500.00");
+    expect((await ravi.get(`/api/pay/subscriber/${ids.asha}`)).status).toBe(403);
+    const team = await owner.get(`/api/pay/outside_team/${ids.riverside}`);
+    expect(team.body.amountPaise).toBe(110_000);
+  });
+
+  it("counts a member's claim only after an admin confirms it", async () => {
+    const claim = await ravi.post("/api/payments/claim", { amountPaise: 150_000, upiRef: "123456789012" });
+    expect(claim.status).toBe(201);
+    const dup = await ravi.post("/api/payments/claim", { amountPaise: 150_000, upiRef: "123456789012" });
+    expect(dup.status).toBe(409);
+
+    let row = (await ravi.get("/api/dashboard")).body.subscribers.find((s: { id: string }) => s.id === ids.ravi);
+    expect(row.balanceStatus).toBe("unpaid");
+
+    const claims = await owner.get("/api/payments?status=claimed");
+    expect(claims.body.payments).toHaveLength(1);
+    const c = claims.body.payments[0];
+    expect((await ravi.post(`/api/payments/${c.id}/confirm`, { version: c.version })).status).toBe(403);
+    expect((await owner.post(`/api/payments/${c.id}/confirm`, { version: c.version })).status).toBe(200);
+
+    row = (await ravi.get("/api/dashboard")).body.subscribers.find((s: { id: string }) => s.id === ids.ravi);
+    expect(row.balanceStatus).toBe("paid");
+    expect(row.balancePaise).toBe(0);
+  });
+
+  it("shows a part payment as orange", async () => {
+    await owner.post("/api/payments", { payerType: "subscriber", payerId: ids.asha, amountPaise: 50_000, paidOn: "2026-12-14", mode: "cash" });
+    const row = (await owner.get("/api/dashboard")).body.subscribers.find((s: { id: string }) => s.id === ids.asha);
+    expect(row.balanceStatus).toBe("partial");
+    expect(row.balancePaise).toBe(100_000);
+  });
+
+  it("adds up the fund", async () => {
+    await owner.put("/api/settings/fund-opening", { amountPaise: 200_000, asOfDate: "2026-12-01" });
+    await owner.post("/api/payments", { payerType: "outside_team", payerId: ids.riverside, amountPaise: 110_000, paidOn: "2026-12-14", mode: "upi", upiRef: "999988887777" });
+    await owner.post("/api/payments", { payerType: "unsubscribed_player", payerId: ids.manoj, amountPaise: 20_000, paidOn: "2026-12-14", mode: "cash" });
+    await owner.post("/api/expenses", { category: "balls", amountPaise: 60_000, spentOn: "2026-12-12", ballCount: 6 });
+
+    const fund = (await ravi.get("/api/dashboard")).body.fund;
+    expect(fund.openingPaise).toBe(200_000);
+    expect(fund.fromSubscribersPaise).toBe(200_000); // 1500 + 500
+    expect(fund.fromOutsideTeamsPaise).toBe(110_000);
+    expect(fund.fromUnsubscribedPlayersPaise).toBe(20_000);
+    expect(fund.groundPaise).toBe(300_000);
+    expect(fund.ballsPaise).toBe(60_000);
+    expect(fund.balancePaise).toBe(200_000 + 200_000 + 110_000 + 20_000 - 300_000 - 60_000);
+  });
+});
+
+describe("roles", () => {
+  let raviUserId = "";
+
+  it("lets the owner grant admin, and the grant works at once", async () => {
+    const users = await owner.get("/api/users");
+    const u = users.body.users.find((x: { email: string }) => x.email === "ravi@example.com");
+    raviUserId = u.id;
+    expect((await owner.put(`/api/users/${u.id}/role`, { role: "admin", version: u.version })).status).toBe(200);
+    expect((await ravi.post("/api/slots", { slotDate: "2026-12-27", startTime: "07:00", groundFeePaise: 300_000 })).status).toBe(201);
+  });
+
+  it("keeps role changes owner-only", async () => {
+    const res = await ravi.get("/api/users");
+    expect(res.status).toBe(403);
+  });
+
+  it("protects the owner's own role", async () => {
+    const users = await owner.get("/api/users");
+    const me = users.body.users.find((x: { email: string }) => x.email === OWNER);
+    expect((await owner.put(`/api/users/${me.id}/role`, { role: "viewer", version: me.version })).status).toBe(403);
+  });
+
+  it("takes admin away on the next click", async () => {
+    const users = await owner.get("/api/users");
+    const u = users.body.users.find((x: { id: string }) => x.id === raviUserId);
+    expect((await owner.put(`/api/users/${u.id}/role`, { role: "viewer", version: u.version })).status).toBe(200);
+    expect((await ravi.post("/api/slots", { slotDate: "2026-12-28", startTime: "07:00", groundFeePaise: 300_000 })).status).toBe(403);
+  });
+});
+
+describe("cancelled slots", () => {
+  it("moves a scheduled match day to the replacement slot", async () => {
+    const slots = (await owner.get("/api/slots")).body.slots;
+    const slot = slots.find((s: { slotDate: string }) => s.slotDate === "2026-12-27");
+    const md = await owner.post("/api/match-days", { slotId: slot.id, internalTeamIds: ["brigadiers", "mavericks"], outsideTeamIds: [], guests: [] });
+    expect(md.status).toBe(201);
+    const res = await owner.post(`/api/slots/${slot.id}/cancel`, {
+      newSlotDate: "2027-01-03", newStartTime: "07:00", reason: "Rain, ground waterlogged", version: slot.version,
+    });
+    expect(res.status).toBe(201);
+    const after = (await owner.get("/api/slots")).body.slots;
+    const old = after.find((s: { id: string }) => s.id === slot.id);
+    expect(old.display).toBe("cancelled");
+    expect(old.movedToDate).toBe("2027-01-03");
+    const fresh = after.find((s: { id: string }) => s.id === res.body.id);
+    expect(fresh.groundFeePaise).toBe(300_000);
+    expect(fresh.matchDayId).toBe(md.body.id);
+    expect(fresh.display).toBe("upcoming");
+  });
+});
+
+describe("audit log", () => {
+  it("records admin changes with before and after", async () => {
+    const res = await owner.get("/api/audit-log?limit=100");
+    const actions = res.body.entries.map((e: { action: string }) => e.action);
+    expect(actions).toContain("match_day.mark_played");
+    expect(actions).toContain("user.grant_admin");
+    expect(actions).toContain("payment.confirm_claim");
+    const upi = res.body.entries.find((e: { action: string }) => e.action === "settings.upi");
+    expect(upi.after.upiId).toBe("cricketclub@example");
+  });
+
+  it("is append-only, even for direct database access", async () => {
+    await expect(ctx.db.prepare("UPDATE audit_log SET action = 'x'").run()).rejects.toThrow(/append-only/);
+    await expect(ctx.db.prepare("DELETE FROM audit_log").run()).rejects.toThrow(/append-only/);
+  });
+
+  it("is hidden from viewers", async () => {
+    expect((await ravi.get("/api/audit-log")).status).toBe(403);
+  });
+});
+
+describe("deactivation and sign-out", () => {
+  it("locks a deactivated login out immediately", async () => {
+    const users = await owner.get("/api/users");
+    const u = users.body.users.find((x: { email: string }) => x.email === "ravi@example.com");
+    expect((await owner.put(`/api/users/${u.id}/status`, { status: "inactive", version: u.version })).status).toBe(200);
+    expect((await ravi.get("/api/me")).status).toBe(401);
+    expect((await ravi.signIn("ravi@example.com", "Ravi K")).status).toBe(403);
+  });
+
+  it("signs out", async () => {
+    expect((await owner.post("/api/auth/logout", {})).status).toBe(200);
+    expect((await owner.get("/api/me")).status).toBe(401);
+  });
+
+  it("throttles repeated sign-in attempts", async () => {
+    const c = new Client(ctx, "10.9.9.9");
+    let last = 0;
+    for (let i = 0; i < 11; i++) last = (await c.signIn(`nobody${i}@example.com`)).status;
+    expect(last).toBe(429);
+  });
+});
