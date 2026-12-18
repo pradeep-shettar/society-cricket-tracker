@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { AppEnv, Deps } from "./env";
-import { loadUser } from "./lib/auth";
+import { isAdmin, loadUser } from "./lib/auth";
 import { dbTiming, requestDb } from "./lib/db";
 import { errorHandler } from "./lib/errors";
 import { ipHasher, sameOriginWrites, securityHeaders } from "./lib/security";
@@ -25,6 +25,8 @@ export function createApp(deps: Deps) {
     await next();
     // Standard Server-Timing header (visible in the browser's dev tools): how
     // long the Worker waited on the database, and how long it took in total.
+    // Admins only: it's a diagnostic, and outsiders learn nothing from it.
+    if (!isAdmin(c.get("user") ?? null)) return;
     const t = dbTiming(db);
     const parts = [
       ...(t ? [`db;desc="${t.trips} trips, slowest ${t.slowestMs}ms";dur=${t.waitedMs}`] : []),

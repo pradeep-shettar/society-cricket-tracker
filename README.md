@@ -145,6 +145,16 @@ npm run check     # everything CI runs
 
 Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
+## Staying free
+
+Everything here runs on free plans, and none of them can bill you on their own:
+
+- **Cloudflare Workers Free and D1 Free**: going over a daily limit (100,000 requests, 5 million rows read, 100,000 rows written) makes requests fail until midnight UTC. Nothing is charged. Smart Placement, cron triggers, static assets and Workers logs are all included.
+- **GitHub Actions**: standard runners are free on public repositories. Without a payment method on file, GitHub blocks usage rather than charging.
+- **Google sign-in**: the OAuth client needs no billing account; leave the Google Cloud project unlinked from billing.
+
+What would cost money, so don't turn it on: the Workers Paid plan, Argo Smart Routing, larger GitHub runners, making the repository private, or linking a billing account to the Google Cloud project. The worst a flood of traffic can do on the free plans is take the app offline until the daily reset.
+
 ## Backups
 
 D1 keeps 7 days of point-in-time history on the free plan. The `Weekly encrypted backup` workflow adds a weekly export, encrypted with [age](https://age-encryption.org) and kept as a workflow artifact for 90 days.

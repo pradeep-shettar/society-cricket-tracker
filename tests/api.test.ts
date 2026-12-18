@@ -44,12 +44,6 @@ describe("security basics", () => {
     expect(res.body.code).toBe("not_registered");
   });
 
-  it("reports database timing in a Server-Timing header", async () => {
-    const res = await ctx.app.request("/api/config", { headers: { "cf-connecting-ip": "10.0.0.9" } }, ctx.env);
-    expect(res.status).toBe(200);
-    expect(res.headers.get("server-timing") ?? "").toMatch(/^db;desc="\d+ trips, slowest \d+ms";dur=\d+, app;dur=\d+$/);
-  });
-
   it("sets security headers and a hardened cookie", async () => {
     const res = await ctx.app.request(
       "/api/auth/google",
@@ -165,6 +159,14 @@ describe("members join with one link", () => {
     expect((await owner.get("/api/me")).body.user.subscriberId).toBeNull();
     // A member's link was approved by an admin, so only an admin changes it.
     expect((await ravi.del("/api/join")).status).toBe(403);
+  });
+
+  it("shows database timing to admins only", async () => {
+    const anonymous = await ctx.app.request("/api/config", { headers: { "cf-connecting-ip": "10.0.0.9" } }, ctx.env);
+    expect(anonymous.status).toBe(200);
+    expect(anonymous.headers.get("server-timing")).toBeNull();
+    const admin = await ctx.app.request("/api/config", { headers: { "cf-connecting-ip": "10.0.0.1", cookie: owner.cookie } }, ctx.env);
+    expect(admin.headers.get("server-timing") ?? "").toMatch(/^db;desc="\d+ trips, slowest \d+ms";dur=\d+, app;dur=\d+$/);
   });
 });
 
