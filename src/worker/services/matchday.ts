@@ -88,6 +88,15 @@ export async function loadMatchDay(db: D1Database, id: string): Promise<MatchDay
   return { matchDay, slot, teams, guests };
 }
 
+export interface ExistingCharge {
+  id: string;
+  payer_type: string;
+  payer_id: string;
+  kind: string;
+  amount_paise: number;
+  charge_date: string;
+}
+
 interface DesiredCharge {
   payerType: "outside_team" | "unsubscribed_player";
   payerId: string;
@@ -111,6 +120,8 @@ export async function syncMatchCharges(
     guestPlayerIds: string[];
     matchFeePaise: number;
     actorEmail: string | null;
+    /** The match day's live charges, when the caller has already read them. */
+    existing?: ExistingCharge[];
   },
 ): Promise<{ statements: D1PreparedStatement[]; sharePaise: number }> {
   const sharePaise = groundShare(input.groundFeePaise, input.teamCount);
@@ -128,19 +139,14 @@ export async function syncMatchCharges(
       amountPaise: input.matchFeePaise,
     })),
   ];
-  const existing = await all<{
-    id: string;
-    payer_type: string;
-    payer_id: string;
-    kind: string;
-    amount_paise: number;
-    charge_date: string;
-  }>(
-    db,
-    `SELECT id, payer_type, payer_id, kind, amount_paise, charge_date FROM charges
-      WHERE match_day_id = ? AND voided_at IS NULL`,
-    input.matchDayId,
-  );
+  const existing =
+    input.existing ??
+    (await all<ExistingCharge>(
+      db,
+      `SELECT id, payer_type, payer_id, kind, amount_paise, charge_date FROM charges
+        WHERE match_day_id = ? AND voided_at IS NULL`,
+      input.matchDayId,
+    ));
 
   const key = (t: string, id: string, k: string) => `${t}|${id}|${k}`;
   const desiredByKey = new Map(desired.map((d) => [key(d.payerType, d.payerId, d.kind), d]));

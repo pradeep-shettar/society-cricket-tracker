@@ -4,11 +4,12 @@ import { cleanName, istToday, quarterStart } from "../../shared/domain";
 import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin, requireOwner } from "../lib/auth";
 import { all, audit, feeInForce, first, forgetSettings, getGroundFees, getQuarterShift, getQuarterStartMonth, getSetting, getSubscriptionMode, newId, nowIso, readMany, runBatch, setSettingStatement, stmt } from "../lib/db";
-import { notFound } from "../lib/errors";
+import { conflict, notFound } from "../lib/errors";
 import { randomJoinCode } from "../lib/security";
 import { body, query, zDate, zName, zPaise, zUpiId } from "../lib/validate";
 import { currentQuarter, quarterSubscription, refreshShares, refreshSharesAfter } from "../services/dues";
 import { balanceOf, balancesFor, fundSummary } from "../services/ledger";
+import { slotFeeMismatches, slotFeeMove } from "../services/slotfees";
 import { listSlots } from "./matches";
 
 const r = new Hono<AppEnv>();
@@ -112,7 +113,8 @@ r.get("/settings", async (c) => {
   const payeeName = await getSetting(db, "upi_payee_name");
   const openingPaise = await getSetting(db, "fund_opening_paise");
   // Settings come from the request's memo; the rest are independent, so wait for them together.
-  const [internalTeams, quarterFeePaise, matchFeePaise, subscription, feeHistory] = await Promise.all([
+  const groundFees = await getGroundFees(db);
+  const [internalTeams, quarterFeePaise, matchFeePaise, subscription, feeHistory, slotFeesToMove] = await Promise.all([
     all(db, "SELECT id, name FROM internal_teams ORDER BY sort_order"),
     feeInForce(db, "quarter_fee", today),
     feeInForce(db, "match_fee", today),
@@ -125,13 +127,15 @@ r.get("/settings", async (c) => {
              FROM fee_settings ORDER BY effective_from DESC, created_at DESC`,
         )
       : Promise.resolve([]),
+    admin ? slotFeeMismatches(db, groundFees.perSlotPaise) : Promise.resolve([]),
   ]);
   return c.json({
     clubName: (await getSetting(db, "club_name")) ?? "Society Cricket",
     internalTeams,
     quarterFeePaise,
     matchFeePaise,
-    groundFees: await getGroundFees(db),
+    groundFees,
+    slotFeesToMove,
     subscriptionMode: await getSubscriptionMode(db),
     subscription,
     quarterStartMonth: await getQuarterStartMonth(db),
@@ -177,12 +181,34 @@ r.put("/settings/ground-fees", async (c) => {
   const db = c.env.DB;
   const before = await getGroundFees(db);
   const value = (v: number | null) => (v === null ? "" : String(v));
+  // A new ground fee also applies to slots already booked at the old one, from this quarter on.
+  const move =
+    before.perSlotPaise !== null && input.perSlotPaise !== null
+      ? await slotFeeMove(c, before.perSlotPaise, input.perSlotPaise)
+      : { statements: [], dates: [], count: 0 };
   await runBatch(db, [
     setSettingStatement(db, "ground_fee_paise", value(input.perSlotPaise), user.email),
     setSettingStatement(db, "outside_ground_fee_paise", value(input.outsideQuotePaise), user.email),
     audit(c, { action: "settings.ground_fees", entity: "settings", entityId: "ground_fees", before, after: input }),
+    ...move.statements,
   ]);
-  return c.json({ ok: true });
+  await refreshSharesAfter(c, move.dates);
+  return c.json({ ok: true, movedSlots: move.count });
+});
+
+/** Move booked slots at another fee (from this quarter on) to the usual ground fee. */
+r.post("/settings/ground-fees/apply", async (c) => {
+  requireAdmin(c);
+  const { fromPaise } = await body(c, z.object({ fromPaise: zPaise }));
+  const db = c.env.DB;
+  const { perSlotPaise } = await getGroundFees(db);
+  if (perSlotPaise === null) throw conflict("no_ground_fee", "Set the ground fee per slot first.");
+  const move = await slotFeeMove(c, fromPaise, perSlotPaise);
+  if (move.count > 0) {
+    await runBatch(db, move.statements);
+    await refreshSharesAfter(c, move.dates);
+  }
+  return c.json({ ok: true, movedSlots: move.count });
 });
 
 /** A fixed fee per quarter, or the quarter's booked slots shared equally among subscribers. */

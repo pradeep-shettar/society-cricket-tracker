@@ -187,6 +187,8 @@ export interface Settings {
   quarterFeePaise: number | null;
   matchFeePaise: number | null;
   groundFees: GroundFees;
+  /** Admins: booked slots from this quarter on whose fee differs from the usual ground fee. */
+  slotFeesToMove: { feePaise: number; count: number; firstDate: string }[];
   subscriptionMode: SubscriptionMode;
   subscription: QuarterSubscription;
   /** Quarters start in this month and every third one after it (1 = Jan/Apr/Jul/Oct). */

@@ -6,6 +6,49 @@ import { useSession } from "../session";
 import type { Settings } from "../types";
 
 /** A small form card with its own busy/error/saved state. */
+/** Offers to bring booked slots at another fee up to date with the usual ground fee. */
+function MoveSlotFees({
+  mismatch,
+  toPaise,
+  onMoved,
+}: {
+  mismatch: { feePaise: number; count: number; firstDate: string };
+  toPaise: number;
+  onMoved: () => Promise<void> | void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const slots = `${mismatch.count} booked slot${mismatch.count === 1 ? "" : "s"}`;
+  return (
+    <div className="mb-4 rounded-lg border border-line p-3">
+      <p>
+        {slots} from {formatDate(mismatch.firstDate)} on {mismatch.count === 1 ? "is" : "are"} at{" "}
+        <span className="num">{formatINR(mismatch.feePaise)}</span>, not <span className="num">{formatINR(toPaise)}</span>.
+      </p>
+      <FormError message={failure} />
+      <button
+        type="button"
+        className="btn btn-secondary btn-small mt-2"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setFailure(null);
+          try {
+            await post("/api/settings/ground-fees/apply", { fromPaise: mismatch.feePaise });
+            await onMoved();
+          } catch (e) {
+            setFailure(errorMessage(e));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        Move {mismatch.count === 1 ? "it" : "them"} to {formatINR(toPaise)}
+      </button>
+    </div>
+  );
+}
+
 function Card({
   title,
   description,
@@ -246,7 +289,7 @@ export function SettingsPage() {
         {isAdmin && (
           <Card
             title="Ground fees"
-            description="The first is what the ground charges us per slot: new slots start at it, and shared subscriptions add it up. The second is what we quote to outside teams: they pay an equal share of it, and the extra goes to the fund."
+            description="The first is what the ground charges us per slot: new slots start at it, shared subscriptions add it up, and changing it also moves slots from this quarter on that were at the old fee. The second is what we quote to outside teams: they pay an equal share of it, and the extra goes to the fund."
             submitLabel="Save ground fees"
             onSubmit={async () => {
               const parse = (v: string) => (v.trim() === "" ? null : parseRupees(v));
@@ -255,11 +298,17 @@ export function SettingsPage() {
               if ((groundOurs.trim() && perSlotPaise === null) || (groundOutside.trim() && outsideQuotePaise === null)) {
                 throw new Error("Enter the fees in rupees, e.g. 3000.");
               }
-              await put("/api/settings/ground-fees", { perSlotPaise, outsideQuotePaise });
+              const res = await put<{ movedSlots: number }>("/api/settings/ground-fees", { perSlotPaise, outsideQuotePaise });
               await reload();
-              return "Ground fees saved.";
+              return res.movedSlots > 0
+                ? `Ground fees saved. ${res.movedSlots} booked slot${res.movedSlots === 1 ? "" : "s"} moved to ${formatINR(perSlotPaise ?? 0)}, and shares were re-split.`
+                : "Ground fees saved.";
             }}
           >
+            {data.groundFees.perSlotPaise !== null &&
+              data.slotFeesToMove.map((m) => (
+                <MoveSlotFees key={m.feePaise} mismatch={m} toPaise={data.groundFees.perSlotPaise!} onMoved={reload} />
+              ))}
             <div className="grid gap-x-3 sm:grid-cols-2">
               <Field label="Ground fee per slot (₹)">
                 {(id) => <input id={id} className="input num" inputMode="decimal" value={groundOurs} onChange={(e) => setGroundOurs(e.target.value)} />}

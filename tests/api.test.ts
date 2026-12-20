@@ -741,6 +741,52 @@ describe("subscriptions share the quarter's ground cost", () => {
     else expect(row?.amount_paise).not.toBe(600000);
   });
 
+  it("moves booked slots and re-splits shares when the ground fee per slot changes", async () => {
+    const outsideQuotePaise = (await owner.get("/api/settings")).body.groundFees.outsideQuotePaise;
+    expect((await owner.put("/api/settings/ground-fees", { perSlotPaise: 300_000, outsideQuotePaise })).status).toBe(200);
+    const q = quarterOf(today);
+    const count = async (fee: number, to = "9999-12-31") =>
+      (await ctx.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM slots WHERE voided_at IS NULL AND status != 'cancelled'
+             AND ground_fee_paise = ? AND slot_date >= ? AND slot_date <= ?`,
+        )
+        .bind(fee, quarterStart(q), to)
+        .first<{ n: number }>())!.n;
+    const atOld = await count(300_000);
+    const inQuarter = await count(300_000, quarterEnd(q));
+    expect(inQuarter).toBeGreaterThan(0);
+    const custom = (await owner.post("/api/slots", { slotDate: today, startTime: "04:00", groundFeePaise: 350_000 })).body.id;
+    const before = (await quarterInfo()).quarter;
+
+    const res = await owner.put("/api/settings/ground-fees", { perSlotPaise: 500_000, outsideQuotePaise });
+    expect(res.body).toMatchObject({ ok: true, movedSlots: atOld });
+    expect(await count(300_000)).toBe(0);
+    const { quarter, subscribers } = await quarterInfo();
+    expect(quarter.totalPaise).toBe(before.totalPaise + inQuarter * 200_000);
+    expect(quarter.feePaise).toBe(expectedShare(quarter.totalPaise, quarter.subscriberCount));
+    const sharing = subscribers.filter((s: { quarterFee: { status: string } }) => s.quarterFee.status !== "not_charged");
+    for (const s of sharing) expect(s.quarterFee.feePaise).toBe(quarter.feePaise);
+    // A slot with its own fee keeps it; slots in earlier quarters are untouched.
+    const slots = (await owner.get("/api/slots")).body.slots;
+    expect(slots.find((s: { id: string }) => s.id === custom).groundFeePaise).toBe(350_000);
+    const log = (await owner.get("/api/audit-log?limit=20")).body.entries;
+    expect(log.find((e: { action: string }) => e.action === "slot.fee_change").after.groundFeePaise).toBe(500_000);
+    expect((await ravi.post("/api/settings/ground-fees/apply", { fromPaise: 350_000 })).status).toBe(403);
+
+    // Settings offers to bring the odd one into line, and does it on request.
+    const offered = (await owner.get("/api/settings")).body.slotFeesToMove;
+    expect(offered).toContainEqual(expect.objectContaining({ feePaise: 350_000, count: 1 }));
+    const total = (await quarterInfo()).quarter.totalPaise;
+    expect((await owner.post("/api/settings/ground-fees/apply", { fromPaise: 350_000 })).body.movedSlots).toBe(1);
+    expect((await owner.get("/api/settings")).body.slotFeesToMove).not.toContainEqual(expect.objectContaining({ feePaise: 350_000 }));
+    expect((await quarterInfo()).quarter.totalPaise).toBe(total + 150_000);
+
+    // And back again, so later tests see the usual fee.
+    expect((await owner.del(`/api/slots/${custom}`, { reason: "test slot" })).status).toBe(200);
+    expect((await owner.put("/api/settings/ground-fees", { perSlotPaise: 300_000, outsideQuotePaise })).body.movedSlots).toBe(atOld);
+  });
+
   it("goes back to a fixed fee when switched off", async () => {
     expect((await owner.put("/api/settings/subscription-mode", { mode: "fixed" })).status).toBe(200);
     expect((await quarterInfo()).quarter.mode).toBe("fixed");
