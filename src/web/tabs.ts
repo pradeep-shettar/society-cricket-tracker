@@ -4,5 +4,6 @@ export const NAV = [
   { to: "/matches", label: "Matches", end: false, data: "/api/match-days" },
   { to: "/people", label: "People", end: false, data: "/api/subscribers" },
   { to: "/slots", label: "Slots", end: false, data: "/api/slots" },
+  { to: "/guide", label: "Guide", end: false, data: null },
   { to: "/more", label: "More", end: false, data: null },
 ] as const;

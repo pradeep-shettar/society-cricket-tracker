@@ -21,7 +21,7 @@ export function Layout({ children }: { children: ReactNode }) {
     if (active && path) prefetch(path);
   };
   const navClass = ({ isActive }: { isActive: boolean }) =>
-    `flex-1 md:flex-none px-3 py-2 text-center font-display text-lg font-semibold tracking-wide rounded-md ${
+    `flex-auto md:flex-none px-1 md:px-3 py-2 text-center font-display text-base md:text-lg font-semibold tracking-wide rounded-md ${
       isActive ? "bg-white/15 text-white" : "text-white/75 hover:text-white"
     }`;
   return (
@@ -48,7 +48,7 @@ export function Layout({ children }: { children: ReactNode }) {
       </main>
       <nav
         aria-label="Main"
-        className="fixed inset-x-0 bottom-0 z-20 flex gap-1 bg-board px-2 pt-1.5 md:hidden"
+        className="fixed inset-x-0 bottom-0 z-20 flex gap-0.5 bg-board px-1.5 pt-1.5 md:hidden"
         style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}
       >
         {NAV.map((n) => (

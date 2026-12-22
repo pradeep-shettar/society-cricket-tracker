@@ -13,6 +13,7 @@ import { PeoplePage } from "./pages/People";
 import { SettingsPage } from "./pages/Settings";
 import { SignInPage } from "./pages/SignIn";
 import { SlotsPage } from "./pages/Slots";
+import { GuidePage } from "./pages/Guide";
 import { useSession } from "./session";
 
 export function App() {
@@ -28,6 +29,7 @@ export function App() {
         <Route path="/matches/:id" element={<MatchDayPage />} />
         <Route path="/people" element={<PeoplePage />} />
         <Route path="/slots" element={<SlotsPage />} />
+        <Route path="/guide" element={<GuidePage />} />
         <Route path="/expenses" element={<ExpensesPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="/more" element={<MorePage />} />

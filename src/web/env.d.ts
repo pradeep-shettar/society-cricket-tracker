@@ -1,5 +1,11 @@
 declare module "*.css";
 
+// The in-app guides, imported as text and rendered by components/Markdown.
+declare module "*.md?raw" {
+  const content: string;
+  export default content;
+}
+
 // Google Identity Services (loaded from accounts.google.com/gsi/client).
 interface GoogleCredentialResponse {
   credential: string;
