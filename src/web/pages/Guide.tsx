@@ -17,6 +17,8 @@ export function GuidePage() {
   const which: Which = isAdmin ? chosen : "user";
   const blocks = useMemo(() => parseMarkdown(which === "admin" ? adminGuide : userGuide), [which]);
   const sections = blocks.filter((b) => b.kind === "heading" && b.level === 2);
+  // The opening line introduces the guide, so it goes above the list of sections.
+  const [lead, rest] = blocks[0]?.kind === "paragraph" ? [blocks.slice(0, 1), blocks.slice(1)] : [[], blocks];
 
   return (
     <div>
@@ -42,7 +44,10 @@ export function GuidePage() {
           ))}
         </div>
       )}
-      <nav aria-label="On this page" className="mt-5 mb-2">
+      <div className="mt-5">
+        <Markdown blocks={lead} />
+      </div>
+      <nav aria-label="On this page" className="mb-2">
         <p className="text-sm text-muted">On this page</p>
         <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
           {sections.map((s) =>
@@ -56,7 +61,7 @@ export function GuidePage() {
           )}
         </ul>
       </nav>
-      <Markdown blocks={blocks} />
+      <Markdown blocks={rest} />
     </div>
   );
 }
