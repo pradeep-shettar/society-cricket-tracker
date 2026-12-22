@@ -208,7 +208,9 @@ export function SettingsPage() {
             </p>
             {data.subscriptionMode === "ground_share" && (
               <p className="text-sm text-muted">
-                {data.subscription.slotCount} slots, {formatINR(data.subscription.totalPaise)} ÷ {data.subscription.subscriberCount}
+                {data.subscription.partCount > 0
+                  ? `${data.subscription.slotCount} slots, ${formatINR(data.subscription.totalPaise)}; for the whole quarter (${data.subscription.subscriberCount - data.subscription.partCount} people, ${data.subscription.partCount} more from a later date)`
+                  : `${data.subscription.slotCount} slots, ${formatINR(data.subscription.totalPaise)} ÷ ${data.subscription.subscriberCount}`}
               </p>
             )}
           </div>
