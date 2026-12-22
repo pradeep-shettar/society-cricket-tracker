@@ -72,6 +72,56 @@ export function subscriptionShare(totalPaise: number, subscribers: number): numb
   return Math.ceil(totalPaise / subscribers / 100) * 100;
 }
 
+/** A slot to be shared: its date and what the ground charges for it. */
+export interface ShareSlot {
+  date: string;
+  feePaise: number;
+}
+
+/** Someone sharing the quarter: from the start (`from` null) or only from a date. */
+export interface ShareMember {
+  id: string;
+  from: string | null;
+}
+
+export interface MatchSplit {
+  /** Each member's share, rounded up to the rupee. */
+  amounts: Map<string, number>;
+  /** What someone in for every slot pays (whether or not anyone is). */
+  fullSharePaise: number;
+  /** Ground cost of the slots at least one member is in for. */
+  coveredPaise: number;
+}
+
+/**
+ * Split each slot's fee equally among the members in on that day (everyone
+ * whose `from` is on or before it), then round each member's total up to the
+ * rupee; the spare paise go to the fund. With everyone in from the start this
+ * equals `subscriptionShare`. Someone joining part-way shares only the slots
+ * from their date, and for those slots everyone else pays a little less.
+ */
+export function splitByMatch(slots: ShareSlot[], members: ShareMember[]): MatchSplit {
+  const raw = new Map(members.map((m) => [m.id, 0]));
+  let full = 0;
+  let coveredPaise = 0;
+  for (const slot of slots) {
+    if (slot.feePaise <= 0) continue;
+    const inToday = members.filter((m) => m.from === null || m.from <= slot.date);
+    if (inToday.length === 0) continue;
+    const each = slot.feePaise / inToday.length;
+    for (const m of inToday) raw.set(m.id, (raw.get(m.id) ?? 0) + each);
+    full += each;
+    coveredPaise += slot.feePaise;
+  }
+  // Round up to the rupee, ignoring floating-point dust from adding fractions.
+  const toRupee = (paise: number) => (paise <= 0 ? 0 : Math.ceil((paise - 1e-6) / 100) * 100);
+  return {
+    amounts: new Map([...raw].map(([id, paise]) => [id, toRupee(paise)])),
+    fullSharePaise: toRupee(full),
+    coveredPaise,
+  };
+}
+
 export interface ChargeForStatus {
   amountPaise: number;
   chargeDate: string;

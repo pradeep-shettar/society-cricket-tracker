@@ -1,5 +1,5 @@
 import type { Context } from "hono";
-import { istToday, previousQuarter, quarterEnd, quarterLabel, quarterOf, quarterShortLabel, quarterStart, subscriptionShare, type SubscriptionMode } from "../../shared/domain";
+import { istToday, previousQuarter, quarterEnd, quarterLabel, quarterOf, quarterShortLabel, quarterStart, splitByMatch, type ShareMember, type ShareSlot, type SubscriptionMode } from "../../shared/domain";
 import type { AppEnv, Env } from "../env";
 import { all, auditStatement, feeInForce, first, getQuarterShift, getSubscriptionMode, newId, nowIso, runBatch, stmt, SYSTEM_ACTOR, type Actor } from "../lib/db";
 
@@ -107,15 +107,22 @@ export async function raiseQuarterDues(
 // ---------------------------------------------------------------------------
 
 /** Booked and played slots dated in the quarter (cancelled or removed ones don't count). */
-async function quarterGroundCost(db: D1Database, quarter: string, shift: number) {
-  const row = await first<{ n: number; total: number }>(
+async function quarterSlots(db: D1Database, quarter: string, shift: number): Promise<ShareSlot[]> {
+  return all<ShareSlot>(
     db,
-    `SELECT COUNT(*) AS n, COALESCE(SUM(ground_fee_paise), 0) AS total FROM slots
-      WHERE voided_at IS NULL AND status <> 'cancelled' AND slot_date BETWEEN ? AND ?`,
+    `SELECT slot_date AS date, ground_fee_paise AS feePaise FROM slots
+      WHERE voided_at IS NULL AND status <> 'cancelled' AND slot_date BETWEEN ? AND ?
+      ORDER BY slot_date`,
     quarterStart(quarter, shift),
     quarterEnd(quarter, shift),
   );
-  return { slotCount: row?.n ?? 0, totalPaise: row?.total ?? 0 };
+}
+
+type Participant = { id: string; charge_id: string | null; amount_paise: number | null; shares_from: string | null };
+
+/** Who shares a quarter, and from when: `from` is null for anyone in from the quarter's start. */
+function members(people: Participant[], start: string): ShareMember[] {
+  return people.map((p) => ({ id: p.id, from: p.shares_from && p.shares_from > start ? p.shares_from : null }));
 }
 
 /**
@@ -124,9 +131,9 @@ async function quarterGroundCost(db: D1Database, quarter: string, shift: number)
  * (a waived charge is a voided one, and stays waived).
  */
 async function quarterParticipants(db: D1Database, quarter: string, shift: number) {
-  return all<{ id: string; charge_id: string | null; amount_paise: number | null }>(
+  return all<Participant>(
     db,
-    `SELECT s.id, c.id AS charge_id, c.amount_paise
+    `SELECT s.id, c.id AS charge_id, c.amount_paise, s.shares_from
        FROM subscribers s
        LEFT JOIN charges c ON c.payer_type = 'subscriber' AND c.payer_id = s.id AND c.kind = 'quarter_fee'
                           AND c.quarter = ? AND c.voided_at IS NULL
@@ -156,6 +163,8 @@ export interface QuarterSubscription {
   slotCount: number;
   totalPaise: number;
   subscriberCount: number;
+  /** Shared mode: how many of them share only the slots from a later date. */
+  partCount: number;
   /**
    * Shared mode: shares are rounded up to whole rupees, so together they come
    * to a little more than the ground cost. The extra goes into the club fund.
@@ -175,18 +184,68 @@ export async function quarterSubscription(db: D1Database, quarter: string): Prom
     end: quarterEnd(quarter, shift),
   };
   if (mode === "fixed") {
-    return { ...dates, mode, feePaise: await fixedQuarterFee(db, quarter), slotCount: 0, totalPaise: 0, subscriberCount: 0, roundingExtraPaise: 0 };
+    return {
+      ...dates,
+      mode,
+      feePaise: await fixedQuarterFee(db, quarter),
+      slotCount: 0,
+      totalPaise: 0,
+      subscriberCount: 0,
+      partCount: 0,
+      roundingExtraPaise: 0,
+    };
   }
-  const [cost, people] = await Promise.all([quarterGroundCost(db, quarter, shift), quarterParticipants(db, quarter, shift)]);
-  const feePaise = subscriptionShare(cost.totalPaise, people.length);
+  const [slots, people] = await Promise.all([quarterSlots(db, quarter, shift), quarterParticipants(db, quarter, shift)]);
+  const sharing = members(people, dates.start);
+  const split = splitByMatch(slots, sharing);
+  const collected = [...split.amounts.values()].reduce((a, b) => a + b, 0);
   return {
     ...dates,
     mode,
-    feePaise,
-    slotCount: cost.slotCount,
-    totalPaise: cost.totalPaise,
+    // What someone in for the whole quarter pays.
+    feePaise: split.fullSharePaise,
+    slotCount: slots.length,
+    totalPaise: slots.reduce((sum, s) => sum + s.feePaise, 0),
     subscriberCount: people.length,
-    roundingExtraPaise: Math.max(feePaise * people.length - cost.totalPaise, 0),
+    partCount: sharing.filter((m) => m.from !== null).length,
+    roundingExtraPaise: Math.max(collected - split.coveredPaise, 0),
+  };
+}
+
+export interface SharePreview {
+  quarter: string;
+  label: string;
+  /** Slots this quarter, and how many of them the new subscriber would share. */
+  totalMatches: number;
+  matches: number;
+  /** What the new subscriber would owe. */
+  sharePaise: number;
+  /** A whole-quarter subscriber's share now, and once the new subscriber joins. */
+  fullShareNowPaise: number;
+  fullShareAfterPaise: number;
+}
+
+/**
+ * What adding a subscriber to this quarter's split would do: their share
+ * (whole quarter when `from` is null, else only the slots from that date)
+ * and everyone else's share before and after.
+ */
+export async function previewShare(db: D1Database, from: string | null): Promise<SharePreview> {
+  const shift = await getQuarterShift(db);
+  const quarter = quarterOf(istToday(), shift);
+  const start = quarterStart(quarter, shift);
+  const [slots, people] = await Promise.all([quarterSlots(db, quarter, shift), quarterParticipants(db, quarter, shift)]);
+  const sharing = members(people, start);
+  const joiner = { id: "new-subscriber", from: from && from > start ? from : null };
+  const after = splitByMatch(slots, [...sharing, joiner]);
+  return {
+    quarter,
+    label: quarterLabel(quarter, shift),
+    totalMatches: slots.length,
+    matches: slots.filter((s) => joiner.from === null || s.date >= joiner.from).length,
+    sharePaise: after.amounts.get(joiner.id) ?? 0,
+    fullShareNowPaise: splitByMatch(slots, sharing).fullSharePaise,
+    fullShareAfterPaise: after.fullSharePaise,
   };
 }
 
@@ -202,24 +261,31 @@ export async function currentQuarter(db: D1Database): Promise<string> {
  */
 export async function syncQuarterShares(db: D1Database, quarter: string, actor: Actor, ipHash: string | null) {
   const shift = await getQuarterShift(db);
-  const cost = await quarterGroundCost(db, quarter, shift);
-  const people = await quarterParticipants(db, quarter, shift);
-  const sharePaise = subscriptionShare(cost.totalPaise, people.length);
-  const toUpdate = people.filter((p) => p.charge_id && p.amount_paise !== sharePaise).map((p) => p.charge_id as string);
-  const toAdd = sharePaise > 0 ? people.filter((p) => !p.charge_id).map((p) => ({ id: newId(), subscriberId: p.id })) : [];
+  const [slots, people] = await Promise.all([quarterSlots(db, quarter, shift), quarterParticipants(db, quarter, shift)]);
+  const split = splitByMatch(slots, members(people, quarterStart(quarter, shift)));
+  const sharePaise = split.fullSharePaise;
+  const owed = (id: string) => split.amounts.get(id) ?? 0;
+  // Each person's own share: equal for the whole quarter, less for anyone in only from a later date.
+  const toUpdate = people
+    .filter((p) => p.charge_id && p.amount_paise !== owed(p.id))
+    .map((p) => ({ id: p.charge_id as string, a: owed(p.id) }));
+  const toAdd = people.filter((p) => !p.charge_id && owed(p.id) > 0).map((p) => ({ id: newId(), subscriberId: p.id, a: owed(p.id) }));
   if (toUpdate.length === 0 && toAdd.length === 0) return { quarter, sharePaise, updated: 0, created: 0 };
 
   const now = nowIso();
   const statements: D1PreparedStatement[] = [];
   if (toUpdate.length > 0) {
+    const rows = JSON.stringify(toUpdate);
     statements.push(
       stmt(
         db,
-        `UPDATE charges SET amount_paise = ?, updated_at = ?, version = version + 1
-          WHERE id IN (SELECT value FROM json_each(?)) AND voided_at IS NULL`,
-        sharePaise,
+        `UPDATE charges
+            SET amount_paise = (SELECT json_extract(r.value, '$.a') FROM json_each(?) r WHERE json_extract(r.value, '$.id') = charges.id),
+                updated_at = ?, version = version + 1
+          WHERE id IN (SELECT json_extract(value, '$.id') FROM json_each(?)) AND voided_at IS NULL`,
+        rows,
         now,
-        JSON.stringify(toUpdate),
+        rows,
       ),
     );
   }
@@ -228,13 +294,13 @@ export async function syncQuarterShares(db: D1Database, quarter: string, actor: 
       stmt(
         db,
         `INSERT INTO charges (id, payer_type, payer_id, kind, quarter, amount_paise, charge_date, created_at, created_by, updated_at)
-         SELECT json_extract(r.value, '$.id'), 'subscriber', json_extract(r.value, '$.subscriberId'), 'quarter_fee', ?, ?, ?, ?, ?, ?
+         SELECT json_extract(r.value, '$.id'), 'subscriber', json_extract(r.value, '$.subscriberId'), 'quarter_fee', ?,
+                json_extract(r.value, '$.a'), ?, ?, ?, ?
            FROM json_each(?) r
           WHERE NOT EXISTS (SELECT 1 FROM charges c
                              WHERE c.payer_type = 'subscriber' AND c.payer_id = json_extract(r.value, '$.subscriberId')
                                AND c.kind = 'quarter_fee' AND c.quarter = ?)`,
         quarter,
-        sharePaise,
         quarterStart(quarter, shift),
         now,
         actor.email,
@@ -249,7 +315,15 @@ export async function syncQuarterShares(db: D1Database, quarter: string, actor: 
       action: "dues.share",
       entity: "quarter",
       entityId: quarter,
-      after: { ...cost, subscribers: people.length, sharePaise, updated: toUpdate.length, added: toAdd.length },
+      after: {
+        slotCount: slots.length,
+        totalPaise: slots.reduce((sum, s) => sum + s.feePaise, 0),
+        subscribers: people.length,
+        partQuarter: people.filter((p) => p.shares_from && p.shares_from > quarterStart(quarter, shift)).length,
+        sharePaise,
+        updated: toUpdate.length,
+        added: toAdd.length,
+      },
     }),
   );
   await runBatch(db, statements);

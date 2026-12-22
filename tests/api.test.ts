@@ -787,9 +787,56 @@ describe("subscriptions share the quarter's ground cost", () => {
     expect((await owner.put("/api/settings/ground-fees", { perSlotPaise: 300_000, outsideQuotePaise })).body.movedSlots).toBe(atOld);
   });
 
+  it("adds someone for only the Sundays from a date, showing the admin the shares first", async () => {
+    const q = quarterOf(today);
+    const lastDay = quarterEnd(q);
+    const original = (await quarterInfo()).quarter.feePaise;
+    const slot = (await owner.post("/api/slots", { slotDate: lastDay, startTime: "07:00", groundFeePaise: 300_000 })).body.id;
+    const before = await quarterInfo();
+    const someone = before.subscribers.find((s: { quarterFee: { status: string } }) => s.quarterFee.status !== "not_charged");
+
+    // The admin sees what it would cost before adding them.
+    expect((await ravi.get(`/api/subscribers/share-preview?from=${lastDay}`)).status).toBe(403);
+    const preview = (await owner.get(`/api/subscribers/share-preview?from=${lastDay}`)).body;
+    const fromLastDay = (await owner.get("/api/slots")).body.slots.filter(
+      (s: { slotDate: string; status: string }) => s.slotDate === lastDay && s.status !== "cancelled",
+    ).length;
+    expect(preview).toMatchObject({ quarter: q, totalMatches: before.quarter.slotCount, matches: fromLastDay, fullShareNowPaise: before.quarter.feePaise });
+    expect(preview.sharePaise).toBeGreaterThan(0);
+    expect(preview.sharePaise).toBeLessThan(preview.fullShareAfterPaise);
+    expect(preview.fullShareAfterPaise).toBeLessThanOrEqual(preview.fullShareNowPaise);
+    const whole = (await owner.get("/api/subscribers/share-preview")).body;
+    expect(whole.matches).toBe(before.quarter.slotCount);
+    expect(whole.sharePaise).toBe(whole.fullShareAfterPaise);
+
+    // Adding them does exactly what the preview said, for them and for everyone else.
+    const res = await owner.post("/api/subscribers", { name: "Mohan", joinedOn: today, thisQuarter: "owes", sharesFrom: lastDay });
+    expect(res.status).toBe(201);
+    const after = await quarterInfo();
+    const mohan = after.subscribers.find((s: { id: string }) => s.id === res.body.id);
+    expect(mohan).toMatchObject({ sharesFrom: lastDay, quarterFee: { status: "unpaid", feePaise: preview.sharePaise } });
+    expect(after.quarter).toMatchObject({ feePaise: preview.fullShareAfterPaise, partCount: before.quarter.partCount + 1 });
+    const theirs = after.subscribers.find((s: { id: string }) => s.id === someone.id);
+    expect(theirs.quarterFee.feePaise).toBe(preview.fullShareAfterPaise);
+    // Their share went down, so what they owe goes down by the same amount (in credit if already paid).
+    expect(theirs.balancePaise - someone.balancePaise).toBe(preview.fullShareAfterPaise - preview.fullShareNowPaise);
+
+    // The date must fall in this quarter, and only for someone sharing it.
+    const bad = (extra: object) => owner.post("/api/subscribers", { name: "Nisha", joinedOn: today, ...extra });
+    expect((await bad({ thisQuarter: "skip", sharesFrom: lastDay })).status).toBe(400);
+    expect((await bad({ thisQuarter: "owes", sharesFrom: "2099-01-01" })).status).toBe(400);
+
+    // Undo, so later tests see the quarter as before.
+    expect((await owner.del(`/api/subscribers/${res.body.id}`, { reason: "test subscriber" })).status).toBe(200);
+    expect((await owner.del(`/api/slots/${slot}`, { reason: "test slot" })).status).toBe(200);
+    expect((await quarterInfo()).quarter.feePaise).toBe(original);
+  });
+
   it("goes back to a fixed fee when switched off", async () => {
     expect((await owner.put("/api/settings/subscription-mode", { mode: "fixed" })).status).toBe(200);
     expect((await quarterInfo()).quarter.mode).toBe("fixed");
+    const res = await owner.post("/api/subscribers", { name: "Omkar", joinedOn: today, thisQuarter: "owes", sharesFrom: today });
+    expect(res.status).toBe(400);
   });
 });
 

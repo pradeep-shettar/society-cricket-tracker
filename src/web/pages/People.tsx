@@ -4,7 +4,7 @@ import { ApiFailure, del, errorMessage, post, put, useApi } from "../api";
 import { LedgerDialog, PayDialog, ReasonDialog, RecordPaymentDialog } from "../components/dialogs";
 import { Actions, BalanceChip, Empty, ErrorNote, Field, FormError, Loading, Modal, Money, QuarterChip, Section } from "../components/ui";
 import { useSession } from "../session";
-import type { Balance, OutsideTeam, Player, QuarterInfo, Subscriber } from "../types";
+import type { Balance, OutsideTeam, Player, QuarterInfo, SharePreview, Subscriber } from "../types";
 
 type Tab = "subscribers" | "teams" | "players";
 
@@ -128,6 +128,51 @@ function RemoveButton({ onClick }: { onClick: () => void }) {
 }
 
 type QuarterChoice = "owes" | "paid" | "skip";
+/** Shared mode, joining part-way: share the whole quarter, only the slots from their date, or not this quarter. */
+type ShareChoice = "full" | "from" | "skip";
+
+/** What the admin sees before adding someone to a shared quarter. */
+function ShareNote({ preview, choice, from }: { preview: SharePreview | null; choice: "full" | "from"; from: string }) {
+  if (!preview) return <p className="mt-3 text-sm text-muted">Working out the shares…</p>;
+  if (preview.matches === 0) {
+    return (
+      <p className="mt-3 text-sm">
+        No slots booked {choice === "from" ? `from ${formatDate(from, false)} ` : ""}this quarter, so nothing to pay for now. Their share updates if
+        slots are added.
+      </p>
+    );
+  }
+  const less = preview.fullShareAfterPaise - preview.sharePaise;
+  const drop = preview.fullShareNowPaise - preview.fullShareAfterPaise;
+  return (
+    <div className="mt-3 rounded-lg border border-line bg-pavilion p-3 text-sm">
+      <p className="text-base">
+        Owes <strong className="num">{formatINR(preview.sharePaise)}</strong> for {preview.matches} of {preview.totalMatches} slot
+        {preview.totalMatches === 1 ? "" : "s"}
+        {choice === "from" ? ` (from ${formatDate(from, false)})` : ""}.
+      </p>
+      {choice === "from" && less > 0 && (
+        <p className="mt-1">
+          That's <span className="num">{formatINR(less)}</span> less than someone in for the whole quarter (
+          <span className="num">{formatINR(preview.fullShareAfterPaise)}</span>).
+        </p>
+      )}
+      <p className="mt-1">
+        {drop > 0 ? (
+          <>
+            Everyone in for the whole quarter goes from <span className="num">{formatINR(preview.fullShareNowPaise)}</span> to{" "}
+            <span className="num">{formatINR(preview.fullShareAfterPaise)}</span>. Anyone who has already paid{" "}
+            <span className="num">{formatINR(preview.fullShareNowPaise)}</span> will be <span className="num">{formatINR(drop)}</span> in credit.
+          </>
+        ) : (
+          <>
+            Everyone else's share stays <span className="num">{formatINR(preview.fullShareNowPaise)}</span>.
+          </>
+        )}
+      </p>
+    </div>
+  );
+}
 
 function SubscriberDialog({
   open,
@@ -148,6 +193,8 @@ function SubscriberDialog({
   const [joinedOn, setJoinedOn] = useState(istToday());
   const [status, setStatus] = useState<"active" | "left">("active");
   const [thisQuarter, setThisQuarter] = useState<QuarterChoice>("owes");
+  const [shareChoice, setShareChoice] = useState<ShareChoice | null>(null);
+  const [alreadyPaid, setAlreadyPaid] = useState(false);
   const [paidMode, setPaidMode] = useState<"cash" | "upi" | "bank">("upi");
   const [paidAmount, setPaidAmount] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -161,6 +208,8 @@ function SubscriberDialog({
     setJoinedOn(editing?.joinedOn ?? istToday());
     setStatus(editing?.status ?? "active");
     setThisQuarter("owes");
+    setShareChoice(null);
+    setAlreadyPaid(false);
     setPaidMode("upi");
     setPaidAmount("");
     setError(null);
@@ -170,7 +219,14 @@ function SubscriberDialog({
   const choice: QuarterChoice = wholeQuarter && thisQuarter === "skip" ? "owes" : thisQuarter;
   const askQuarter = !editing && status === "active" && !!quarter && joinedOn <= quarter.end;
   const canCharge = shared || quarter?.feePaise != null;
-  const suggestedPaid = shared ? shareWithThem : (quarter?.feePaise ?? null);
+  // Shared mode: joining from the quarter's start means the whole quarter; part-way, the admin chooses.
+  const share: ShareChoice | null = wholeQuarter ? "full" : shareChoice;
+  const previewPath =
+    open && !editing && shared && askQuarter && (share === "full" || share === "from")
+      ? `/api/subscribers/share-preview${share === "from" ? `?from=${joinedOn}` : ""}`
+      : null;
+  const { data: preview } = useApi<SharePreview>(previewPath);
+  const suggestedPaid = shared ? (preview?.sharePaise ?? shareWithThem) : (quarter?.feePaise ?? null);
   return (
     <Modal title={editing ? "Edit subscriber" : "Add subscriber"} open={open} onClose={onClose}>
       <FormError message={error} />
@@ -178,7 +234,20 @@ function SubscriberDialog({
         onSubmit={async (e) => {
           e.preventDefault();
           let quarterFields = {};
-          if (!editing && askQuarter && canCharge) {
+          if (!editing && askQuarter && shared && quarter) {
+            if (!share) return setError(`Choose how they share the ${quarter.label} subscription.`);
+            if (share === "skip") quarterFields = { thisQuarter: "skip" };
+            else {
+              const paidPaise = alreadyPaid ? parseRupees(paidAmount || (suggestedPaid !== null ? paiseToInput(suggestedPaid) : "")) : null;
+              if (alreadyPaid && !paidPaise) return setError("Enter how much they paid, e.g. 1500.");
+              quarterFields = {
+                thisQuarter: alreadyPaid ? "paid" : "owes",
+                ...(share === "from" ? { sharesFrom: joinedOn } : {}),
+                paidMode,
+                ...(paidPaise ? { paidPaise } : {}),
+              };
+            }
+          } else if (!editing && askQuarter && canCharge) {
             const paidPaise = choice === "paid" ? parseRupees(paidAmount || (suggestedPaid !== null ? paiseToInput(suggestedPaid) : "")) : null;
             if (choice === "paid" && !paidPaise) return setError("Enter how much they paid, e.g. 1500.");
             quarterFields = { thisQuarter: choice, paidMode, ...(paidPaise ? { paidPaise } : {}) };
@@ -203,7 +272,7 @@ function SubscriberDialog({
           label="Subscribed from"
           hint={
             shared
-              ? "They share every quarter from this date on."
+              ? "They share every quarter from this date on. Part-way through this quarter? You'll choose below how much of it they share."
               : "From the next quarter on, the subscription is charged automatically on the quarter's first day."
           }
         >
@@ -217,7 +286,75 @@ function SubscriberDialog({
             </select>
           )}
         </Field>
-        {askQuarter && quarter && (
+        {askQuarter && quarter && shared && (
+          <fieldset className="mb-4">
+            <legend className="field-label">{quarter.label} subscription</legend>
+            {wholeQuarter ? (
+              <p className="text-sm text-muted">From the start of the quarter, so they share all {quarter.slotCount} slots equally.</p>
+            ) : (
+              <div className="grid gap-2">
+                {(
+                  [
+                    ["full", "Full quarter", `An equal share of all ${quarter.slotCount} slots this quarter`],
+                    ["from", "Only the slots they play", `Slots from ${formatDate(joinedOn, false)} on, split with everyone in that day`],
+                    ["skip", "Don't charge this quarter", "They start sharing next quarter"],
+                  ] as [ShareChoice, string, string][]
+                ).map(([value, label, hint]) => (
+                  <label
+                    key={value}
+                    className="flex items-start gap-3 rounded-md border border-line px-3 py-2 has-checked:border-outfield has-checked:bg-paid-bg"
+                  >
+                    <input
+                      type="radio"
+                      name="shareChoice"
+                      className="mt-1 size-5 accent-outfield"
+                      checked={share === value}
+                      onChange={() => setShareChoice(value)}
+                    />
+                    <span>
+                      <span className="block font-semibold">{label}</span>
+                      <span className="block text-sm text-muted">{hint}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
+            {(share === "full" || share === "from") && (
+              <>
+                <ShareNote preview={preview} choice={share} from={joinedOn} />
+                <label className="mt-3 flex items-center gap-2">
+                  <input type="checkbox" className="size-5 accent-outfield" checked={alreadyPaid} onChange={(e) => setAlreadyPaid(e.target.checked)} />
+                  They've already paid
+                </label>
+                {alreadyPaid && (
+                  <div className="mt-3 grid grid-cols-2 gap-3">
+                    <Field label="Amount paid (₹)">
+                      {(id) => (
+                        <input
+                          id={id}
+                          className="input num"
+                          inputMode="decimal"
+                          value={paidAmount || (suggestedPaid !== null ? paiseToInput(suggestedPaid) : "")}
+                          onChange={(e) => setPaidAmount(e.target.value)}
+                        />
+                      )}
+                    </Field>
+                    <Field label="Paid by">
+                      {(id) => (
+                        <select id={id} className="input" value={paidMode} onChange={(e) => setPaidMode(e.target.value as typeof paidMode)}>
+                          <option value="upi">UPI</option>
+                          <option value="cash">Cash</option>
+                          <option value="bank">Bank transfer</option>
+                        </select>
+                      )}
+                    </Field>
+                  </div>
+                )}
+              </>
+            )}
+          </fieldset>
+        )}
+        {askQuarter && quarter && !shared && (
           <fieldset className="mb-4">
             <legend className="field-label">
               {quarter.label} subscription
@@ -457,13 +594,16 @@ function SubscriptionSummary({
   return (
     <div className="panel mb-4 p-4">
       <p className="font-display text-2xl font-semibold">
-        {quarter.label} subscription{quarter.feePaise ? ` · ${formatINR(quarter.feePaise)} each` : ""}
+        {quarter.label} subscription
+        {quarter.feePaise ? ` · ${formatINR(quarter.feePaise)} ${quarter.partCount > 0 ? "for the whole quarter" : "each"}` : ""}
       </p>
       {quarter.mode === "ground_share" && (
         <p className="mt-1 text-sm text-muted">
           {quarter.slotCount === 0
             ? "No slots booked this quarter yet, so nothing to share."
-            : `${quarter.slotCount} slot${quarter.slotCount === 1 ? "" : "s"} booked, ${formatINR(quarter.totalPaise)} in ground fees, split equally between ${quarter.subscriberCount} subscriber${quarter.subscriberCount === 1 ? "" : "s"}.`}
+            : quarter.partCount > 0
+              ? `${quarter.slotCount} slot${quarter.slotCount === 1 ? "" : "s"} booked, ${formatINR(quarter.totalPaise)} in ground fees. Each slot is split equally between whoever is in that day: ${quarter.subscriberCount - quarter.partCount} for the whole quarter, ${quarter.partCount} from a later date.`
+              : `${quarter.slotCount} slot${quarter.slotCount === 1 ? "" : "s"} booked, ${formatINR(quarter.totalPaise)} in ground fees, split equally between ${quarter.subscriberCount} subscriber${quarter.subscriberCount === 1 ? "" : "s"}.`}
           {quarter.slotCount > 0 &&
             quarter.roundingExtraPaise > 0 &&
             ` Each share is rounded up to whole rupees, which brings in ${formatINR(quarter.roundingExtraPaise)} extra for the club fund.`}
@@ -676,6 +816,9 @@ export function PeoplePage() {
                       sub={
                         <>
                           {login}
+                          {s.sharesFrom && s.sharesFrom > q.start && s.sharesFrom <= q.end && (
+                            <span> · shares from {formatDate(s.sharesFrom, false)}</span>
+                          )}
                           {otherDue > 0 && <span className="text-unpaid"> · {formatINR(otherDue)} other dues</span>}
                         </>
                       }

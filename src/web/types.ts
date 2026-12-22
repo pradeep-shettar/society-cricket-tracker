@@ -84,6 +84,8 @@ export interface Subscriber extends Balance {
   name: string;
   status: "active" | "left";
   joinedOn: string;
+  /** Shares only the slots from this date on in the quarter it falls in (null: every slot). */
+  sharesFrom: string | null;
   version: number;
   hasLogin: boolean;
   loginPending: boolean;
@@ -108,6 +110,8 @@ export interface QuarterSubscription {
   slotCount: number;
   totalPaise: number;
   subscriberCount: number;
+  /** Shared mode: how many of them share only the slots from a later date. */
+  partCount: number;
   /** Shared mode: what rounding shares up to whole rupees adds; it goes into the club fund. */
   roundingExtraPaise: number;
 }
@@ -240,4 +244,15 @@ export interface PayInfo {
   note: string;
   uri: string;
   uriWithoutAmount: string;
+}
+
+/** What adding a subscriber would do to this quarter's shares. */
+export interface SharePreview {
+  quarter: string;
+  label: string;
+  totalMatches: number;
+  matches: number;
+  sharePaise: number;
+  fullShareNowPaise: number;
+  fullShareAfterPaise: number;
 }

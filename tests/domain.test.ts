@@ -19,6 +19,7 @@ import {
   quarterShortLabel,
   quarterOf,
   quarterStart,
+  splitByMatch,
   subscriptionShare,
   upiNote,
   weeklyDates,
@@ -196,5 +197,41 @@ describe("UPI links", () => {
   it("keeps notes plain and short", () => {
     expect(upiNote("Dues <script> & more ".repeat(5)).length).toBeLessThanOrEqual(40);
     expect(upiNote("a&b")).toBe("ab");
+  });
+});
+
+describe("splitByMatch", () => {
+  const sundays = ["2026-12-06", "2026-12-13", "2026-12-20", "2026-12-27", "2027-01-03", "2027-01-10", "2027-01-17",
+    "2027-01-24", "2027-01-31", "2027-02-07", "2027-02-14", "2027-02-21", "2027-02-28"].map((date) => ({ date, feePaise: 500_000 }));
+  const club = Array.from({ length: 23 }, (_, i) => ({ id: `m${i}`, from: null }));
+
+  it("matches the equal share when everyone is in from the start", () => {
+    const split = splitByMatch(sundays, club);
+    expect(split.fullSharePaise).toBe(subscriptionShare(6_500_000, 23)); // ₹2,827
+    expect(split.amounts.get("m0")).toBe(282_700);
+    expect(split.coveredPaise).toBe(6_500_000);
+  });
+
+  it("splits each Sunday among whoever is in that day", () => {
+    // Someone joins from 27 Dec: 23 share the first three Sundays, 24 share the other ten.
+    const split = splitByMatch(sundays, [...club, { id: "late", from: "2026-12-27" }]);
+    expect(split.amounts.get("late")).toBe(208_400); // 10 × 5,000 ÷ 24 = ₹2,083.33 → ₹2,084
+    expect(split.amounts.get("m0")).toBe(273_600); // 3 × 5,000 ÷ 23 + 10 × 5,000 ÷ 24 = ₹2,735.51 → ₹2,736
+    expect(split.fullSharePaise).toBe(273_600);
+    const collected = [...split.amounts.values()].reduce((a, b) => a + b, 0);
+    expect(collected - split.coveredPaise).toBe(1_200); // ₹12 of rounding to the fund
+  });
+
+  it("charges a full-quarter joiner an equal share of everything", () => {
+    const split = splitByMatch(sundays, [...club, { id: "late", from: null }]);
+    expect(split.amounts.get("late")).toBe(270_900); // 65,000 ÷ 24 = ₹2,708.33 → ₹2,709
+    expect(split.amounts.get("m0")).toBe(270_900);
+  });
+
+  it("leaves a slot nobody is in for out of the cost, and charges nothing for no slots", () => {
+    const split = splitByMatch(sundays.slice(0, 2), [{ id: "a", from: "2027-01-01" }]);
+    expect(split.amounts.get("a")).toBe(0);
+    expect(split.coveredPaise).toBe(0);
+    expect(splitByMatch([], club).fullSharePaise).toBe(0);
   });
 });

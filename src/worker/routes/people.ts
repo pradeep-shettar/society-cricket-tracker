@@ -5,8 +5,8 @@ import type { AppEnv } from "../env";
 import { isAdmin, requireActive, requireAdmin } from "../lib/auth";
 import { all, audit, first, getQuarterShift, guardVersion, newId, nowIso, runBatch, stmt } from "../lib/db";
 import { badRequest, conflict, notFound } from "../lib/errors";
-import { body, zDate, zName, zOptionalText, zPaise, zPayerType, zReason, zVersion } from "../lib/validate";
-import { currentQuarter, quarterSubscription, refreshSharesAfter } from "../services/dues";
+import { body, query, zDate, zName, zOptionalText, zPaise, zPayerType, zReason, zVersion } from "../lib/validate";
+import { currentQuarter, previewShare, quarterSubscription, refreshSharesAfter } from "../services/dues";
 import { balanceOf, balancesFor, payerName } from "../services/ledger";
 
 const r = new Hono<AppEnv>();
@@ -40,6 +40,7 @@ interface SubscriberRow {
   name: string;
   status: "active" | "left";
   joined_on: string;
+  shares_from: string | null;
   version: number;
   login_email: string | null;
   login_pending: number;
@@ -53,7 +54,7 @@ r.get("/subscribers", async (c) => {
   const [rows, balances, subscription] = await Promise.all([
     all<SubscriberRow>(
       db,
-      `SELECT s.id, s.name, s.status, s.joined_on, s.version,
+      `SELECT s.id, s.name, s.status, s.joined_on, s.shares_from, s.version,
               (SELECT email FROM app_users u WHERE u.subscriber_id = s.id AND u.status = 'active' LIMIT 1) AS login_email,
               (SELECT COUNT(*) FROM app_users u WHERE u.subscriber_id = s.id AND u.status = 'pending') AS login_pending
          FROM subscribers s WHERE s.voided_at IS NULL ORDER BY s.name`,
@@ -69,6 +70,8 @@ r.get("/subscribers", async (c) => {
       name: s.name,
       status: s.status,
       joinedOn: s.joined_on,
+      // Shares only the slots from this date on in the quarter it falls in (null: every slot).
+      sharesFrom: s.shares_from,
       version: s.version,
       hasLogin: !!s.login_email,
       loginPending: s.login_pending > 0,
@@ -105,8 +108,21 @@ const newSubscriberInput = subscriberInput.extend({
    * Left out, the usual rule applies.
    */
   thisQuarter: z.enum(["owes", "paid", "skip"]).optional(),
+  /**
+   * Shared mode only, for someone joining part-way through this quarter: they
+   * share only the slots from this date on, and those slots are split among
+   * one more person. Left out, they share the whole quarter. Set only when adding.
+   */
+  sharesFrom: zDate.optional(),
   paidPaise: zPaise.optional(),
   paidMode: z.enum(["cash", "upi", "bank"]).default("cash"),
+});
+
+/** What adding someone would do to this quarter's shares, shown to the admin before they add them. */
+r.get("/subscribers/share-preview", async (c) => {
+  requireAdmin(c);
+  const { from } = query(c, z.object({ from: zDate.optional() }));
+  return c.json(await previewShare(c.env.DB, from ?? null));
 });
 
 r.post("/subscribers", async (c) => {
@@ -119,19 +135,29 @@ r.post("/subscribers", async (c) => {
   const now = nowIso();
   const today = istToday();
   const quarter = await currentQuarter(db);
-  const statements = [
+  const statements: D1PreparedStatement[] = [];
+  const sub = await quarterSubscription(db, quarter);
+  let sharesFrom: string | null = null;
+  if (input.sharesFrom) {
+    if (sub.mode !== "ground_share") throw badRequest("sharesFrom: only when subscribers share the ground cost");
+    if (input.status !== "active" || input.thisQuarter === "skip") throw badRequest("sharesFrom: only for someone sharing this quarter");
+    if (input.sharesFrom > sub.end) throw badRequest(`sharesFrom: pick a date in ${sub.label}`);
+    // From the quarter's first day is simply the whole quarter.
+    sharesFrom = input.sharesFrom > sub.start ? input.sharesFrom : null;
+  }
+  statements.push(
     stmt(
       db,
-      `INSERT INTO subscribers (id, name, status, joined_on, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO subscribers (id, name, status, joined_on, shares_from, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       id,
       name,
       input.status,
       input.joinedOn,
+      sharesFrom,
       now,
       now,
     ),
-  ];
-  const sub = await quarterSubscription(db, quarter);
+  );
   const chargeStatement = (amountPaise: number, voided: boolean) =>
     stmt(
       db,
@@ -191,7 +217,7 @@ r.post("/subscribers", async (c) => {
       action: "subscriber.create",
       entity: "subscriber",
       entityId: id,
-      after: { ...input, name, ...(input.thisQuarter ? { quarter, mode: sub.mode } : {}) },
+      after: { ...input, name, sharesFrom, ...(input.thisQuarter ? { quarter, mode: sub.mode } : {}) },
     }),
   );
   await runBatch(db, statements);
